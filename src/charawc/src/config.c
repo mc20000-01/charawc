@@ -1,3 +1,4 @@
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -510,7 +511,7 @@ parse_rings(lua_State *L, struct config *cfg, int index)
 		FIELDS(L, t, path, "width", "focused", "unfocused");
 
 		struct ring *ring = &cfg->values.rings[i - 1];
-		*ring = (struct ring){ 1, 0xfffabd2f, 0xff3c3836 };
+		*ring = (struct ring){ 1, 0xffdfb7eb, 0xff2a2633 };
 		if (field(L, t, "width")) { ring->width = integer(L, -1, path, 0, 64); lua_pop(L, 1); }
 		if (field(L, t, "focused")) { ring->focused = color(L, -1, path); lua_pop(L, 1); }
 		if (field(L, t, "unfocused")) { ring->unfocused = color(L, -1, path); lua_pop(L, 1); }
@@ -1156,6 +1157,74 @@ parse_bar(lua_State *L, struct config *cfg, int index)
 	lua_pop(L, 1);
 }
 
+/* ------------------------------------------------------------- environment */
+
+static bool
+valid_env_name(const char *name, size_t length)
+{
+	if (length == 0 || length > 128)
+		return false;
+	if (!(isalpha((unsigned char)name[0]) || name[0] == '_'))
+		return false;
+	for (size_t i = 1; i < length; ++i)
+		if (!(isalnum((unsigned char)name[i]) || name[i] == '_'))
+			return false;
+	return true;
+}
+
+static void
+parse_env(lua_State *L, struct config *cfg, int index)
+{
+	index = lua_absindex(L, index);
+	table(L, index, "env");
+	lua_pushnil(L);
+	while (lua_next(L, index)) {
+		if (lua_type(L, -2) != LUA_TSTRING)
+			luaL_error(L, "env: names must be strings");
+		size_t name_length;
+		const char *name = lua_tolstring(L, -2, &name_length);
+		if (!valid_env_name(name, name_length))
+			luaL_error(L, "env: invalid variable name");
+		if (lua_type(L, -1) != LUA_TSTRING)
+			luaL_error(L, "env.%s: expected a string", name);
+		size_t value_length;
+		const char *value = lua_tolstring(L, -1, &value_length);
+		if (value_length > 4096 || memchr(value, '\0', value_length))
+			luaL_error(L, "env.%s: invalid value", name);
+		struct env_var *var = calloc(1, sizeof(*var));
+		if (!var || !(var->name = strdup(name)) ||
+		    !(var->value = strdup(value))) {
+			free(var);
+			luaL_error(L, "env.%s: out of memory", name);
+		}
+		wl_list_insert(cfg->env.prev, &var->link);
+		lua_pop(L, 1);
+	}
+}
+
+void
+chara_config_apply_env(struct config *cfg, struct config *previous)
+{
+	if (previous) {
+		struct env_var *old;
+		wl_list_for_each(old, &previous->env, link) {
+			bool retained = false;
+			struct env_var *var;
+			wl_list_for_each(var, &cfg->env, link) {
+				if (!strcmp(old->name, var->name)) {
+					retained = true;
+					break;
+				}
+			}
+			if (!retained)
+				unsetenv(old->name);
+		}
+	}
+	struct env_var *var;
+	wl_list_for_each(var, &cfg->env, link)
+		setenv(var->name, var->value, 1);
+}
+
 /* ----------------------------------------------------------------- load */
 
 static int
@@ -1198,6 +1267,7 @@ parse(lua_State *L)
 	lua_pushcfunction(L, config_getenv);
 	lua_setfield(L, -2, "getenv");
 	lua_setglobal(L, "os");
+	config_lua_open_palette(L, filename);
 
 	const struct config_source *source = lua_touserdata(L, 3);
 	lua_pushfstring(L, "@%s", filename);
@@ -1208,7 +1278,7 @@ parse(lua_State *L)
 	int root = lua_gettop(L);
 	FIELDS(L, root, "config", "mod", "raise_on_hover",
 	       "fullscreen_follows_client", "appearance", "bar", "tiling", "overview",
-	       "bindings", "rules", "exec_once", "exec", "monitors");
+	       "bindings", "rules", "exec_once", "exec", "monitors", "env");
 
 	if (field(L, root, "mod")) {
 		uint32_t key;
@@ -1246,6 +1316,7 @@ parse(lua_State *L)
 	if (field(L, root, "monitors")) { parse_monitors(L, cfg, -1); lua_pop(L, 1); }
 	if (field(L, root, "exec_once")) { parse_commands(L, &cfg->exec_once, -1, "exec_once"); lua_pop(L, 1); }
 	if (field(L, root, "exec")) { parse_commands(L, &cfg->exec, -1, "exec"); lua_pop(L, 1); }
+	if (field(L, root, "env")) { parse_env(L, cfg, -1); lua_pop(L, 1); }
 	return 0;
 }
 
@@ -1266,9 +1337,10 @@ chara_config_init(struct config *cfg)
 	wl_list_init(&cfg->exec_once);
 	wl_list_init(&cfg->exec);
 	wl_list_init(&cfg->monitors);
+	wl_list_init(&cfg->env);
 
 	cfg->bar.digest = BAR_DIGEST_BASIS; /* matches a configuration with no bar table */
-	cfg->wallpaper.background = 0xff1d2021;
+	cfg->wallpaper.background = 0xff000000;
 	cfg->wallpaper.mode = SWC_WALLPAPER_FILL;
 	cfg->values = (struct values){
 		.mod = SWC_MOD_LOGO,
@@ -1277,7 +1349,7 @@ chara_config_init(struct config *cfg)
 		.maximize_titlebar = true,
 		.ring_count = 1,
 		.rings = {
-			{ .width = 2, .focused = 0xfffabd2f, .unfocused = 0xff3c3836 },
+			{ .width = 2, .focused = 0xffdfb7eb, .unfocused = 0xff2a2633 },
 		},
 		.title_format = strdup("%t"),
 	};
@@ -1417,6 +1489,13 @@ chara_config_finish(struct config *cfg)
 			chara_startup_command_free(c);
 		}
 	}
+	struct env_var *v, *vt;
+	wl_list_for_each_safe(v, vt, &cfg->env, link) {
+		wl_list_remove(&v->link);
+		free(v->name);
+		free(v->value);
+		free(v);
+	}
 	free(cfg->values.title_format);
 	free(cfg->cursor_theme);
 	free(cfg->bar.source);
@@ -1429,9 +1508,9 @@ void
 chara_config_move(struct config *dst, struct config *src)
 {
 	struct wl_list *to[] = { &dst->bindings, &dst->rules, &dst->exec_once,
-	                         &dst->exec, &dst->monitors };
+	                         &dst->exec, &dst->monitors, &dst->env };
 	struct wl_list *from[] = { &src->bindings, &src->rules, &src->exec_once,
-	                           &src->exec, &src->monitors };
+	                           &src->exec, &src->monitors, &src->env };
 
 	/* The scalar members move by assignment; the list heads must not, since
 	 * every element's prev/next points back at the head it was inserted on.
@@ -1498,11 +1577,22 @@ static const char config_example[] =
 	"return {\n"
 	"	mod = \"logo\", -- Super/Windows key; also \"alt\" or \"ctrl+alt\"\n"
 	"\n"
+	"	env = {\n"
+	"		QT_QPA_PLATFORMTHEME = \"qt6ct\",\n"
+	"		QT_STYLE_OVERRIDE = \"kvantum\",\n"
+	"		XCURSOR_THEME = \"Adwaita\",\n"
+	"		XCURSOR_SIZE = \"24\",\n"
+	"	},\n"
+	"\n"
 	"	appearance = {\n"
-	"		wallpaper = { background = \"#282828\" },\n"
-	"		titlebar = { enabled = true, height = 28 },\n"
+	"		wallpaper = { background = \"#000000\" },\n"
+	"		titlebar = {\n"
+	"			enabled = true, height = 28,\n"
+	"			focused = { background = \"#0c0c0e\", foreground = \"#efe7f2\" },\n"
+	"			unfocused = { background = \"#000000\", foreground = \"#be97c6\" },\n"
+	"		},\n"
 	"		rings = {\n"
-	"			{ width = 2, focused = \"#fabd2f\", unfocused = \"#3c3836\" },\n"
+	"			{ width = 2, focused = \"#dfb7eb\", unfocused = \"#2a2633\" },\n"
 	"		},\n"
 	"	},\n"
 	"\n"
@@ -1510,6 +1600,11 @@ static const char config_example[] =
 	"		enabled = true,\n"
 	"		position = \"top\",\n"
 	"		height = 30,\n"
+	"		background = \"#0c0c0e\",\n"
+	"		foreground = \"#efe7f2\",\n"
+	"		accent = \"#dfb7eb\",\n"
+	"		muted = \"#be97c6\",\n"
+	"		font = \"Sarasa Mono J Nerd Font 10\",\n"
 	"		modules = {\n"
 	"			left = { \"workspaces\" },\n"
 	"			center = { \"taskbar\" },\n"

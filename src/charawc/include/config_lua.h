@@ -1,10 +1,16 @@
 #ifndef CHARA_CONFIG_LUA_H
 #define CHARA_CONFIG_LUA_H
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 #include <lua.h>
 #include <lauxlib.h>
 
@@ -100,12 +106,101 @@ static int config_lua_xpcall(lua_State *L)
 }
 
 /* Call after opening the base library, before evaluating any user code. */
-static void config_lua_protect_calls(lua_State *L)
+static void
+config_lua_protect_calls(lua_State *L)
 {
 	lua_pushcfunction(L, config_lua_pcall);
 	lua_setglobal(L, "pcall");
 	lua_pushcfunction(L, config_lua_xpcall);
 	lua_setglobal(L, "xpcall");
 }
+
+static inline int
+config_lua_require_palette(lua_State *L)
+{
+	const char *name = luaL_checkstring(L, 1);
+
+	if (strcmp(name, "palette") != 0)
+		return luaL_error(L, "module '%s' not found", name);
+	lua_getfield(L, LUA_REGISTRYINDEX, "chara.palette");
+	if (!lua_istable(L, -1))
+		return luaL_error(L, "palette module is unavailable; run genTheme.py --install");
+	return 1;
+}
+
+/* Only "palette" resolves, and only from the configuration's own directory.
+ * The file is read the same way as the configuration: regular, bounded, and
+ * never a FIFO that could block startup. */
+static inline bool
+config_lua_open_palette(lua_State *L, const char *config_path)
+{
+	char path[4096];
+	const char *slash;
+	int fd;
+	struct stat st;
+	char *source;
+	size_t length, used = 0;
+
+	lua_pushcfunction(L, config_lua_require_palette);
+	lua_setglobal(L, "require");
+	if (!config_path || !*config_path)
+		return false;
+
+	slash = strrchr(config_path, '/');
+	if (slash) {
+		int directory = (int)(slash - config_path);
+		if (snprintf(path, sizeof(path), "%.*s/palette.lua", directory,
+		             config_path) >= (int)sizeof(path))
+			return false;
+	} else if (snprintf(path, sizeof(path), "palette.lua") >= (int)sizeof(path)) {
+		return false;
+	}
+
+	fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+	if (fd < 0)
+		return false;
+	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+	    st.st_size > 1024 * 1024) {
+		close(fd);
+		return false;
+	}
+	length = (size_t)st.st_size;
+	source = malloc(length + 1);
+	if (!source) {
+		close(fd);
+		return false;
+	}
+	while (used < length) {
+		ssize_t n = read(fd, source + used, length - used);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			break;
+		used += (size_t)n;
+	}
+	close(fd);
+	if (used != length) {
+		free(source);
+		return false;
+	}
+	source[length] = '\0';
+	if (luaL_loadbufferx(L, source, length, "@palette.lua", "t") != LUA_OK) {
+		free(source);
+		lua_pop(L, 1);
+		return false;
+	}
+	free(source);
+	if (lua_pcall(L, 0, 1, 0) != LUA_OK) {
+		lua_pop(L, 1);
+		return false;
+	}
+	if (!lua_istable(L, -1)) {
+		lua_pop(L, 1);
+		return false;
+	}
+	lua_setfield(L, LUA_REGISTRYINDEX, "chara.palette");
+	return true;
+}
+
 
 #endif

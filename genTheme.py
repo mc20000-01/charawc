@@ -4,7 +4,16 @@ import math
 import os
 import argparse
 import shutil
+import subprocess
 from pathlib import Path
+
+ICON_THEME = 'breeze-dark'
+CURSOR_THEME = 'Adwaita'
+CURSOR_SIZE = 24
+UI_FONT = 'Adwaita Sans'
+MONO_FONT = 'Sarasa Mono J Nerd Font'
+FONT_SIZE = 10
+GTK_THEME = 'Adwaita-dark'
 
 def clamp(v, lo, hi):
   return lo if v < lo else hi if v > hi else v
@@ -129,14 +138,14 @@ def writeFile(path, content):
   print(path)
 
 def gtkSettings():
-  return '''[Settings]
+  return f'''[Settings]
 gtk-application-prefer-dark-theme=1
-gtk-theme-name=Adwaita-dark
-gtk-icon-theme-name=sand
-gtk-cursor-theme-name=SandCursor
-gtk-cursor-theme-size=24
-gtk-font-name=Sans 10
-gtk-monospace-font-name=Sarasa Mono J Nerd Font 10
+gtk-theme-name={GTK_THEME}
+gtk-icon-theme-name={ICON_THEME}
+gtk-cursor-theme-name={CURSOR_THEME}
+gtk-cursor-theme-size={CURSOR_SIZE}
+gtk-font-name={UI_FONT} {FONT_SIZE}
+gtk-monospace-font-name={MONO_FONT} {FONT_SIZE}
 '''
 
 def gtkCss(p):
@@ -640,13 +649,13 @@ def qtConf(p):
   return f'''[Appearance]
 color_scheme_path=
 custom_palette=true
-icon_theme=sand
+icon_theme={ICON_THEME}
 standard_dialogs=default
 style=kvantum
 
 [Fonts]
-fixed="Sarasa Mono J Nerd Font,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"
-general="Sans Serif,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"
+fixed="{MONO_FONT},{FONT_SIZE},-1,5,400,0,0,0,0,0,0,0,0,0,0,1"
+general="{UI_FONT},{FONT_SIZE},-1,5,400,0,0,0,0,0,0,0,0,0,0,1"
 
 [Interface]
 activate_item_on_single_click=1
@@ -681,32 +690,34 @@ theme=Sand
 '''
 
 def fontconfigXml():
-  return '''<?xml version="1.0"?>
+  return f'''<?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
 <fontconfig>
   <alias>
     <family>monospace</family>
     <prefer>
-      <family>Sarasa Mono J Nerd Font</family>
+      <family>{MONO_FONT}</family>
     </prefer>
   </alias>
   <alias>
     <family>ui-monospace</family>
     <prefer>
-      <family>Sarasa Mono J Nerd Font</family>
+      <family>{MONO_FONT}</family>
     </prefer>
   </alias>
   <alias>
     <family>sans-serif</family>
     <prefer>
-      <family>Noto Sans</family>
-      <family>Sarasa Gothic J</family>
+      <family>{UI_FONT}</family>
+      <family>Liberation Sans</family>
+      <family>Nimbus Sans</family>
     </prefer>
   </alias>
   <alias>
     <family>serif</family>
     <prefer>
-      <family>Noto Serif</family>
+      <family>Liberation Serif</family>
+      <family>Nimbus Roman</family>
     </prefer>
   </alias>
   <match target="pattern">
@@ -800,6 +811,59 @@ def backupFile(path):
       shutil.copy2(target, backup)
       print(f'backed up {target} -> {backup}')
 
+def gsettingsCommands():
+  return [
+    ('color-scheme', 'prefer-dark'),
+    ('gtk-theme', GTK_THEME),
+    ('icon-theme', ICON_THEME),
+    ('cursor-theme', CURSOR_THEME),
+    ('cursor-size', str(CURSOR_SIZE)),
+    ('font-name', f'{UI_FONT} {FONT_SIZE}'),
+    ('monospace-font-name', f'{MONO_FONT} {FONT_SIZE}'),
+  ]
+
+def applyGsettings():
+  if not shutil.which('gsettings'):
+    print('gsettings: not installed, skipped')
+    return
+  if not os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
+    print('gsettings: no session bus, skipped')
+    return
+  for key, value in gsettingsCommands():
+    result = subprocess.run(
+      ['gsettings', 'set', 'org.gnome.desktop.interface', key, value],
+      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode == 0:
+      print(f'gsettings: {key}={value}')
+    else:
+      print(f'gsettings: could not set {key}')
+
+def applyFlatpak():
+  if not shutil.which('flatpak'):
+    print('flatpak: not installed, skipped')
+    return
+  paths = [
+    'xdg-config/gtk-3.0:ro',
+    'xdg-config/gtk-4.0:ro',
+    'xdg-config/Kvantum:ro',
+    'xdg-data/icons:ro',
+    'xdg-data/themes:ro',
+  ]
+  result = subprocess.run(
+    ['flatpak', 'override', '--user'] + [f'--filesystem={p}' for p in paths],
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+  if result.returncode == 0:
+    print('flatpak: theme paths granted read-only')
+  else:
+    print('flatpak: override failed')
+
+def checkPortal():
+  if shutil.which('xdg-desktop-portal-gtk') or Path('/usr/lib/xdg-desktop-portal-gtk').exists():
+    print('portals: xdg-desktop-portal-gtk found')
+  else:
+    print('portals: install xdg-desktop-portal-gtk for dark Flatpak dialogs')
+
+
 def install(palettePath, home, outDir='generated-theme'):
   p = generate(palettePath, home, outDir)
   home = Path(home)
@@ -827,6 +891,10 @@ def install(palettePath, home, outDir='generated-theme'):
     temporary.write_text(s.read_text())
     os.replace(temporary, d)
     print(f'installed {d}')
+  if Path(home).expanduser().resolve() == Path.home().resolve():
+    applyGsettings()
+    applyFlatpak()
+  checkPortal()
   print('done')
 
 def main():

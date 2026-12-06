@@ -11,20 +11,20 @@ decor_create(void)
 	if (!d)
 		return NULL;
 
-	d->fontname = strdup("sans-serif:size=11");
+	d->fontname = strdup("Adwaita Sans:size=10");
 	if (!d->fontname) {
 		free(d);
 		return NULL;
 	}
 	d->edge = SWC_DECOR_EDGE_TOP;
 	d->align = SWC_DECOR_ALIGN_START;
-	d->foreground = 0xffebdbb2;
-	d->background = 0xff1d2021;
+	d->foreground = 0xffefe7f2;
+	d->background = 0xff0c0c0e;
 	d->bar_height = 24;
 	d->bar_padding = 8;
 	d->bar_align = SWC_DECOR_ALIGN_CENTER;
-	d->bar_focused = (struct titlebar_style){ 0xff1d2021, 0xffebdbb2 };
-	d->bar_unfocused = (struct titlebar_style){ 0xff141617, 0xff928374 };
+	d->bar_focused = (struct titlebar_style){ 0xff0c0c0e, 0xffefe7f2 };
+	d->bar_unfocused = (struct titlebar_style){ 0xff000000, 0xffbe97c6 };
 	d->titlebar.buttons_style = SWC_TITLEBAR_BUTTONS_CLASSIC;
 	d->titlebar.count = 3;
 	d->titlebar.buttons[0] = SWC_TITLEBAR_MINIMIZE;

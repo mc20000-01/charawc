@@ -680,6 +680,7 @@ reload_now(void *data)
 	chara_config_move(&previous, &config);
 	chara_config_move(&config, &next);
 	bool bar_changed = previous.bar.digest != config.bar.digest;
+	chara_config_apply_env(&config, &previous);
 	chara_config_finish(&previous);
 
 	load_cursor_theme();
@@ -888,6 +889,7 @@ main(int argc, char **argv)
 
 	/* Before setup(): swc_initialize forks Xwayland, and it can only
 	 * inherit what is already in the environment. */
+	chara_config_apply_env(&config, NULL);
 	export_cursor_theme();
 	setup();
 	if (!chara_config_bindings(&config))

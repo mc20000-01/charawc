@@ -245,11 +245,11 @@ static void config_defaults(struct bar_config *config)
 	config->height = 30;
 	config->padding = 10;
 	config->spacing = 14;
-	config->background = 0xff282828;
-	config->foreground = 0xffebdbb2;
-	config->accent = 0xfffabd2f;
-	config->muted = 0xffa89984;
-	strcpy(config->font, "MonaspiceRn Nerd Font Regular 10");
+	config->background = 0xff0c0c0e;
+	config->foreground = 0xffefe7f2;
+	config->accent = 0xffdfb7eb;
+	config->muted = 0xffbe97c6;
+	strcpy(config->font, "Sarasa Mono J Nerd Font 10");
 	config->modules[0][0] = MODULE_WORKSPACES;
 	config->modules[0][1] = MODULE_WINDOW;
 	config->module_count[0] = 2;
@@ -508,6 +508,7 @@ static bool config_load(const char *path, const char *settings, struct bar_confi
 	lua_pushcfunction(L, lua_getenv_only);
 	lua_setfield(L, -2, "getenv");
 	lua_setglobal(L, "os");
+	config_lua_open_palette(L, path);
 	size_t length = 0;
 	char *source = settings ? strdup(settings) : config_snapshot(path, &length);
 	if (settings) length = strlen(settings);

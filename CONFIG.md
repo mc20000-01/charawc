@@ -581,6 +581,51 @@ the directly launched process is trusted, not daemonized descendants. For
 example, pass the foreground option supported by your input-method program.
 Screen locking also suspends input-method forwarding.
 
+## Environment
+
+`env` sets variables for everything charaWC starts: clients, Xwayland, the
+bar and every `exec` command. It is applied before the session starts and
+again on reload; a variable removed from the table is unset.
+
+```lua
+env = {
+    QT_QPA_PLATFORMTHEME = "qt6ct",
+    QT_STYLE_OVERRIDE = "kvantum",
+    XCURSOR_THEME = "Adwaita",
+    XCURSOR_SIZE = "24",
+},
+```
+
+Names use letters, digits and underscores, and cannot start with a digit.
+`appearance.cursor` also exports `XCURSOR_THEME` and `XCURSOR_SIZE`; when
+both name a cursor theme, the appearance setting wins.
+
+## Desktop theme
+
+`palette.json` is the single source for the desktop palette. `genTheme.py`
+writes the GTK 3 and 4 CSS and settings, Kvantum and qt5ct/qt6ct themes,
+fontconfig defaults, and `palette.lua`. Installing also applies the matching
+gsettings values, grants Flatpak read-only access to the theme paths, and
+backs up any file it replaces as `.bak`:
+
+```sh
+python3 genTheme.py --install
+```
+
+The same values are available to this file without copying hex codes:
+
+```lua
+local palette = require("palette")
+return {
+    appearance = {
+        rings = { { width = 2, focused = palette.roles.accent,
+                    unfocused = palette.roles.border } },
+    },
+}
+```
+
+`require` resolves only `palette`, from `palette.lua` beside `config.lua`.
+
 ## The bar
 
 charabar is a separate program. Set `bar.enabled = true` and charaWC starts

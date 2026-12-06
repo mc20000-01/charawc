@@ -36,6 +36,12 @@ struct monitor_config {
 	bool matched;
 };
 
+struct env_var {
+	struct wl_list link;
+	char *name;
+	char *value;
+};
+
 /* Where a newly tiled window lands in its workspace's order. */
 enum tile_insert {
 	TILE_INSERT_AFTER_FOCUS,
@@ -81,7 +87,7 @@ struct overview_config {
 struct config {
 	struct values values;
 	struct decor *decoration;
-	struct wl_list bindings, rules, exec_once, exec, monitors;
+	struct wl_list bindings, rules, exec_once, exec, monitors, env;
 	char *cursor_theme;
 	int cursor_size;
 	struct wallpaper wallpaper;
@@ -93,6 +99,9 @@ struct config {
 /* config.c */
 bool chara_config_init(struct config *);
 bool chara_config_load(struct config *, const char *path);
+/* Set the new environment, and unset anything the previous configuration
+ * added that this one no longer names. */
+void chara_config_apply_env(struct config *, struct config *previous);
 void chara_config_finish(struct config *);
 /* Hands src's contents to dst and leaves src empty. struct config embeds
  * intrusive wl_list heads, whose elements point back at the head's own
