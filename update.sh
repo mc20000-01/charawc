@@ -4,9 +4,9 @@
 #   ./update.sh            update, rebuild, reinstall, restart charaWC
 #   ./update.sh --nr       update only, skip the restart
 #
-# Upstream force-pushes main, so this always resets to origin/main instead
-# of merging or rebasing - a normal `git pull` will hit "divergent branches"
-# forever against a rewritten history.
+# Upstream force-pushes main, so a plain pull can report divergent branches.
+# Rebase the local commits (including these theme/restart changes) onto the
+# fetched branch instead of resetting them away.
 
 paru
 
@@ -21,7 +21,11 @@ RESTART=1
 echo "==> fetching main"
 git fetch origin main
 git checkout main
-git reset --hard origin/main
+if ! git rebase origin/main; then
+	echo "update.sh: rebasing onto origin/main failed; local commits were left in place" >&2
+	git rebase --abort >/dev/null 2>&1 || true
+	exit 1
+fi
 
 echo "==> updating submodules"
 git submodule sync --recursive
@@ -62,6 +66,7 @@ echo "==> restarting charawc on $TTY_PATH"
 # support compositor handoff reconnect; the rest are started again from
 # exec_once. Fall back to killing only when this shell cannot reach the
 # control socket, or the running binary predates the restart command.
+LEGACY=0
 if [ -n "${WAYLAND_DISPLAY:-}" ]; then
 	if [ ! -x "$ROOT/src/charawc/charactl" ]; then
 		echo "update.sh: charactl is missing; not killing the running session" >&2
@@ -82,7 +87,8 @@ if [ -n "${WAYLAND_DISPLAY:-}" ]; then
 	case $restart_output in
 	*"unknown command: restart"*)
 		# A session started before this update has no restart command yet.
-		echo "==> this charaWC predates in-place restart; restarting the old way"
+		echo "==> this charaWC predates in-place restart; snapshotting it"
+		LEGACY=1
 		;;
 	*)
 		echo "update.sh: couldn't ask charaWC to restart; the session was left running" >&2
@@ -92,10 +98,57 @@ if [ -n "${WAYLAND_DISPLAY:-}" ]; then
 	esac
 fi
 
-kill "$PID"
-# give swc-launch a moment to release the VT/DRM master before we grab it again
-sleep 1
+# The old binary cannot re-exec itself. Snapshot its windows and client
+# processes, then let a detached helper end the old session and start the new
+# one; the terminal this script runs in may die with the old compositor.
+STATE=""
+if [ "$LEGACY" -eq 1 ]; then
+	STATE="${XDG_RUNTIME_DIR:-/tmp}/charawc-update-$PID.state"
+	if ! "$ROOT/src/charawc/charactl" snapshot "$STATE" "$PID"; then
+		echo "update.sh: couldn't snapshot the running session; it was left alone" >&2
+		rm -f -- "$STATE"
+		exit 1
+	fi
+	windows=$(grep -c '^window ' "$STATE" || true)
+	echo "==> saved ${windows:-0} windows for the restart"
+fi
 
-export WLD_DRM_DUMB=1
-TTY="$TTY_PATH" "$ROOT/run.sh" &
-disown
+LOG=${XDG_CONFIG_HOME:-$HOME/.config}/charawc/log/update-restart.log
+mkdir -p -- "$(dirname -- "$LOG")"
+if command -v setsid >/dev/null 2>&1; then
+	nohup setsid sh -c '
+		pid=$1; tty=$2; state=$3; root=$4
+		kill "$pid" 2>/dev/null || true
+		i=0
+		while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do
+			sleep 0.1
+			i=$((i + 1))
+		done
+		sleep 1
+		if [ -n "$state" ]; then
+			WLD_DRM_DUMB=1 TTY="$tty" CHARAWC_SESSION_STATE="$state" \
+				CHARAWC_RESTORE_LEGACY=1 "$root/run.sh"
+		else
+			WLD_DRM_DUMB=1 TTY="$tty" "$root/run.sh"
+		fi
+	' sh "$PID" "$TTY_PATH" "$STATE" "$ROOT" >>"$LOG" 2>&1 &
+else
+	nohup sh -c '
+		pid=$1; tty=$2; state=$3; root=$4
+		kill "$pid" 2>/dev/null || true
+		i=0
+		while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do
+			sleep 0.1
+			i=$((i + 1))
+		done
+		sleep 1
+		if [ -n "$state" ]; then
+			WLD_DRM_DUMB=1 TTY="$tty" CHARAWC_SESSION_STATE="$state" \
+				CHARAWC_RESTORE_LEGACY=1 "$root/run.sh"
+		else
+			WLD_DRM_DUMB=1 TTY="$tty" "$root/run.sh"
+		fi
+	' sh "$PID" "$TTY_PATH" "$STATE" "$ROOT" >>"$LOG" 2>&1 &
+fi
+echo "==> restart continues in the background; log: $LOG"
+exit 0

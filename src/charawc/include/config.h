@@ -143,6 +143,7 @@ bool chara_startup_init(struct wl_event_loop *);
 bool chara_startup_save(const char *path);
 bool chara_startup_restore(struct config *, const char *path);
 void chara_startup_reap(void);
+bool chara_startup_has_pid(pid_t);
 void chara_startup_finish(void);
 void chara_startup_run(struct config *);
 void chara_child_exited(pid_t);

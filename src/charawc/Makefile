@@ -8,7 +8,7 @@ VERSION    ?= 0.1.0
 # PNG=0 builds without libspng. Wallpaper images are then unavailable and
 # appearance.wallpaper.background is used on its own.
 PNG        ?= 1
-PKGS        = swc xcursor xkbcommon $(LUA_PKG)
+PKGS        = swc xcursor xkbcommon x11 $(LUA_PKG)
 ifeq ($(PNG),0)
 CPPFLAGS   += -DCHARA_NO_PNG
 else
@@ -28,8 +28,9 @@ LDLIBS     += $(shell $(PKG_CONFIG) --libs $(PKGS)) -lm
 LDFLAGS    += $(EXTRA_LDFLAGS)
 
 SRC   = src/charawc.c src/window.c src/border.c src/ipc.c \
-        src/config.c src/bindings.c src/startup.c src/wallpaper.c src/log.c \
-        src/tiling.c src/tiling_layout.c src/overview.c src/overview_layout.c
+        src/config.c src/bindings.c src/startup.c src/session.c src/wallpaper.c \
+        src/log.c src/tiling.c src/tiling_layout.c src/overview.c \
+        src/overview_layout.c
 HDR   = $(wildcard include/*.h)
 SWC_HDR = $(wildcard $(shell $(PKG_CONFIG) --variable=includedir swc)/swc.h)
 SWC_LIB = $(wildcard $(shell $(PKG_CONFIG) --variable=libdir swc)/libswc.so)
@@ -65,7 +66,7 @@ charawc: $(SRC) $(HDR) $(SWC_HDR) $(SWC_LIB) Makefile .png-$(PNG) .build-config
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $(SRC) $(LDLIBS)
 
 charactl: src/charactl.c Makefile .build-config
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/charactl.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/charactl.c -lX11
 
 # The unit tests link the real window manager sources against stubs, so they
 # run without a compositor, a session or a graphics card.

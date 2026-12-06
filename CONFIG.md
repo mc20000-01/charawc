@@ -89,17 +89,28 @@ DRM master and Wayland socket stay alive, so the session does not log out and
 the new binary is loaded on the same VT.
 
 The Wayland protocol state cannot survive an exec. Clients are disconnected,
-and only clients that implement compositor handoff reconnect on their own;
-Qt programs do this when `QT_WAYLAND_RECONNECT=1` is set, which charaWC sets
-by default when the variable is absent. Other toolkits and X11 clients exit;
-charaWC records which `exec_once` commands were still running and starts the
-ones that exited again, so applications come back without being duplicated.
-Window placement follows the clients and rules again rather than the exact
-positions from before the restart. Use `charactl reload` for configuration
-changes that do not need a new binary.
+and clients that implement compositor handoff reconnect on their own; Qt
+programs do this when `QT_WAYLAND_RECONNECT=1` is set, which charaWC sets by
+default when the variable is absent. charaWC records the open windows and the
+command lines of their processes. A client that does not reconnect is started
+again, and its window is matched back by process ID and then by application
+id and title. Floating geometry, workspace, tiling membership and weights,
+fullscreen, maximized, minimized, hidden, pinned and focused state are
+restored where the client can be matched. `exec_once` services that survived
+are adopted rather than started twice.
+
+Some clients cannot be restored exactly: Xwayland windows that do not expose
+their process ID, applications that cannot be started from their original
+command line, and multiple windows owned by one process that does not restore
+its own windows. Such windows may come back in a different place or not at
+all. Use `charactl reload` for configuration changes that do not need a new
+binary.
 
 A configuration that does not parse stops the restart before any client is
-disconnected.
+disconnected. The same snapshot is written by `update.sh` before a one-time
+restart from a charaWC that predates in-place restart; that path also
+relaunches the session's direct client processes because the old binary can
+neither re-exec nor hand off its clients.
 
 At startup there is no running configuration to fall back on, so:
 

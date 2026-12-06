@@ -14,6 +14,7 @@
 #include <X11/Xcursor/Xcursor.h>
 
 #include "config.h"
+#include "session.h"
 
 struct wm wm;
 struct config config;
@@ -49,6 +50,8 @@ static struct wl_event_source *bar_respawn_timer;
 #define CHARA_RESTART_SOCKET "CHARAWC_RESTART_SOCKET"
 #define CHARA_RESTART_STATE "CHARAWC_RESTART_STATE"
 #define CHARA_RESTARTED "CHARAWC_RESTARTED"
+#define CHARAWC_SESSION_STATE "CHARAWC_SESSION_STATE"
+#define CHARAWC_RESTORE_LEGACY "CHARAWC_RESTORE_LEGACY"
 
 /* Where the old process leaves the list of startup commands that must not be
  * started a second time. */
@@ -953,8 +956,16 @@ restart_now(void *data)
 	chara_config_finish(&next);
 
 	const char *state = restart_state_path();
+	char window_state[PATH_MAX];
+	snprintf(window_state, sizeof(window_state), "%s.windows", state);
+	if (chara_session_save(window_state))
+		setenv(CHARAWC_SESSION_STATE, window_state, 1);
+	else
+		_wrn("restart: couldn't record window positions");
 	if (!chara_startup_save(state)) {
 		_wrn("restart: couldn't record the running startup commands");
+		unsetenv(CHARAWC_SESSION_STATE);
+		unlink(window_state);
 		return 0;
 	}
 	setenv(CHARA_RESTART_STATE, state, 1);
@@ -1176,6 +1187,16 @@ main(int argc, char **argv)
 	load_cursor_theme();
 	apply_wallpaper();
 	started = true;
+	const char *session_state = getenv(CHARAWC_SESSION_STATE);
+	bool legacy = getenv(CHARAWC_RESTORE_LEGACY) != NULL;
+	if (session_state && *session_state) {
+		if (!chara_session_load(session_state, legacy))
+			_wrn("restore: couldn't read %s", session_state);
+		unlink(session_state);
+	}
+	unsetenv(CHARAWC_SESSION_STATE);
+	unsetenv(CHARAWC_RESTORE_LEGACY);
+	chara_session_apply_screens();
 	update_bar(config.bar.enabled, false);
 	/* Services and applications from the previous process may still be
 	 * running. Skip those, and start the ones that exited on disconnect. */
@@ -1188,7 +1209,10 @@ main(int argc, char **argv)
 		if (!restored)
 			chara_config_skip_start(&config);
 	}
+	if (legacy && chara_session_active())
+		chara_config_skip_start(&config);
 	chara_config_start(&config);
+	chara_session_relaunch();
 
 	wl_display_run(wm.dpy);
 	/* swc can end the loop itself (Ctrl+Alt+Backspace), without chara_stop. */
@@ -1199,6 +1223,7 @@ main(int argc, char **argv)
 	 * state, including decorations and binding userdata, must stay alive
 	 * until all those callbacks and SWC's own teardown have finished. */
 	swc_finalize();
+	chara_session_finish();
 	chara_config_finish(&config);
 	chara_bindings_finish();
 	wl_display_destroy(wm.dpy);

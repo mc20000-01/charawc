@@ -10,7 +10,8 @@ A small Wayland compositor for Linux, built on
   away for the windows that want it.
 - One Lua configuration file, reloaded in place with Super+Shift+R.
   An updated binary can be re-execed with `charactl restart` (or
-  Super+Ctrl+R) without ending the swc-launch session.
+  Super+Ctrl+R) without ending the swc-launch session; windows are put back
+  on their workspaces and clients that cannot reconnect are started again.
 - `charactl`, a control client that drives the running session from the shell.
 - `charabar`, a status bar configured through the same configuration file.
 - Monitors can be plugged in and out while running, and listed, turned on or

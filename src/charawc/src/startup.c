@@ -347,6 +347,17 @@ chara_startup_reap(void)
 }
 
 bool
+chara_startup_has_pid(pid_t pid)
+{
+	struct process *p;
+
+	wl_list_for_each(p, &processes, link)
+		if (p->pid == pid)
+			return true;
+	return false;
+}
+
+bool
 chara_input_method_authorized(pid_t pid)
 {
 	if (!initialized || stopping || pid <= 0) return false;

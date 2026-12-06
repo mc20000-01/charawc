@@ -43,6 +43,7 @@ struct client {
 	bool visible, hidden, fullscreen, maximized, titlebar, movable, resizable;
 	bool placing; /* suppress synchronous geometry callbacks during placement */
 	bool pinned; /* kept above the other windows */
+	bool session_restored; /* a restart record has already been applied */
 	uint64_t minimized; /* zero when normal, otherwise most-recent order */
 	uint64_t focused;   /* zero if never focused, otherwise most-recent order */
 

@@ -5,6 +5,7 @@
 #include <linux/input-event-codes.h>
 
 #include "config.h"
+#include "session.h"
 
 static const struct swc_window_handler win_handler;
 
@@ -681,6 +682,7 @@ on_title(void *data)
 {
 	struct client *c = data;
 	chara_decorate(c, wm.cur == c);
+	chara_session_apply(c);
 }
 
 static void
@@ -688,6 +690,7 @@ on_app_id(void *data)
 {
 	struct client *c = data;
 	apply_rule(c);
+	chara_session_apply(c);
 	chara_decorate(c, wm.cur == c);
 }
 
@@ -945,6 +948,7 @@ chara_new_window(struct swc_window *win)
 		chara_tiling_set(c, true);
 	swc_window_show(win);
 	chara_focus(c);
+	chara_session_apply(c);
 	chara_overview_refresh();
 }
 

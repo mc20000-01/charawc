@@ -34,6 +34,8 @@ bool swc_window_overview_geometry(struct swc_window *w, struct swc_rectangle *g)
 { return swc_window_get_geometry(w, g); }
 bool chara_binding_is_overview(uint32_t mods, uint32_t key)
 { return mods == SWC_MOD_LOGO && key == XKB_KEY_Tab; }
+/* Focus tests do not restore a session; window.c only needs the hook. */
+void chara_session_apply(struct client *c) { (void)c; }
 
 /* Stubs: the window manager talks to swc and to the control socket. */
 static struct swc_screen *fullscreen_on;
