@@ -10,8 +10,11 @@ A small Wayland compositor for Linux, built on
   away for the windows that want it.
 - One Lua configuration file, reloaded in place with Super+Shift+R.
   An updated binary can be re-execed with `charactl restart` (or
-  Super+Ctrl+R) without ending the swc-launch session; windows are put back
-  on their workspaces and clients that cannot reconnect are started again.
+  Super+Ctrl+R) without ending the swc-launch session; monitors keep their
+  workspaces, windows their geometry and tiling place, and clients that
+  cannot reconnect are started again. Each VSCode window is relaunched in a
+  window of its own. See [CONFIG.md](CONFIG.md#restarting-after-an-update)
+  for what is restored and what cannot be.
 - `charactl`, a control client that drives the running session from the shell.
 - `charabar`, a status bar configured through the same configuration file.
 - Monitors can be plugged in and out while running, and listed, turned on or

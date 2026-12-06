@@ -91,26 +91,40 @@ the new binary is loaded on the same VT.
 The Wayland protocol state cannot survive an exec. Clients are disconnected,
 and clients that implement compositor handoff reconnect on their own; Qt
 programs do this when `QT_WAYLAND_RECONNECT=1` is set, which charaWC sets by
-default when the variable is absent. charaWC records the open windows and the
-command lines of their processes. A client that does not reconnect is started
+default when the variable is absent.
+
+Everything else comes from a snapshot written before the exec. It records
+each monitor's workspace, and for every window its monitor, workspace,
+floating geometry, tiling order and weights, and its fullscreen, maximized,
+minimized, hidden, pinned and focused state, together with the command line
+of the process that owns it. A client that does not reconnect is started
 again, and its window is matched back by process ID and then by application
-id and title. Floating geometry, workspace, tiling membership and weights,
-fullscreen, maximized, minimized, hidden, pinned and focused state are
-restored where the client can be matched. `exec_once` services that survived
-are adopted rather than started twice.
+id and title. Monitors are matched by connector name, so workspaces stay on
+the monitor they were on. `exec_once` services that survived are adopted
+rather than started twice.
+
+VSCode keeps all of its windows in one process, so recording that process
+once would bring back one window out of many. Each VSCode window is recorded
+separately and relaunched as its own `code --new-window`, one launch per
+saved window.
 
 Some clients cannot be restored exactly: Xwayland windows that do not expose
 their process ID, applications that cannot be started from their original
-command line, and multiple windows owned by one process that does not restore
-its own windows. Such windows may come back in a different place or not at
-all. Use `charactl reload` for configuration changes that do not need a new
-binary.
+command line, and multiple windows owned by one process that does not
+restore its own windows. Apart from VSCode, those windows may come back in a
+different place or not at all, and a client is free to choose its own size
+when it reopens, so a recorded geometry is a request rather than a
+guarantee. Use `charactl reload` for configuration changes that do not need
+a new binary.
 
 A configuration that does not parse stops the restart before any client is
-disconnected. The same snapshot is written by `update.sh` before a one-time
-restart from a charaWC that predates in-place restart; that path also
-relaunches the session's direct client processes because the old binary can
-neither re-exec nor hand off its clients.
+disconnected. `update.sh` writes the same snapshot to
+`$XDG_RUNTIME_DIR/charawc-update-<pid>.state` and runs the detached restart,
+logging it to `~/.config/charawc/log/update-restart.log`. That path is used
+for a one-time restart from a charaWC that predates in-place restart, and it
+also relaunches the session's direct client processes because the old binary
+can neither re-exec nor hand off its clients. If the snapshot or the restart
+cannot be reached, the running session is left alone.
 
 At startup there is no running configuration to fall back on, so:
 
