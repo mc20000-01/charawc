@@ -501,6 +501,28 @@ test_monocle_focus_raises(void)
 	      last_raised == NULL);
 }
 
+/* Two floating or maximized windows can overlap exactly. A focus change from
+ * the overview or a focus command has to bring the newly focused window up;
+ * pointer hover must leave the stack alone unless raise_on_hover asks. */
+static void
+test_floating_focus_raises(void)
+{
+	struct client *a, *b;
+
+	setup();
+	a = add_client(0, &screens[0]);
+	b = add_client(1, &screens[0]);
+	last_raised = NULL;
+	chara_focus(a);
+	check("focus raises a floating window", last_raised == a->win);
+	last_raised = NULL;
+	chara_focus(b);
+	check("and the next one too", last_raised == b->win);
+	last_raised = NULL;
+	chara_focus_hover(a);
+	check("hover focus leaves the stack alone", last_raised == NULL);
+}
+
 static void
 test_monocle_cycles_with_the_directions(void)
 {
@@ -1036,6 +1058,7 @@ main(void)
 	test_tiling_swaps_and_resizes();
 	test_untiling_restores_the_window();
 	test_monocle_focus_raises();
+	test_floating_focus_raises();
 	test_monocle_cycles_with_the_directions();
 	test_rule_can_float_and_pin();
 	test_each_workspace_keeps_its_own_layout();

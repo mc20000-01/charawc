@@ -215,6 +215,7 @@ void chara_apply_border(struct client *, bool focused);
 
 /* window.c */
 void chara_focus(struct client *);
+void chara_focus_hover(struct client *);
 void chara_forget_focus(const struct client *, const struct screen *keep);
 /* The window a monitor should focus: its remembered one when that is still
  * on its workspace, otherwise the first that is. */
@@ -241,6 +242,7 @@ struct client *chara_lookup(const char *selector);
 void chara_client_label(const struct client *, char *out, size_t size);
 void chara_sync_windows(void);
 void chara_ws_go_to(struct screen *, uint8_t);
+void chara_ws_go_to_quiet(struct screen *, uint8_t);
 void chara_ws_move_to(uint8_t, struct client *);
 void chara_focus_step(int direction);
 struct screen *chara_screen_at(int32_t x, int32_t y);

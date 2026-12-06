@@ -155,8 +155,8 @@ chara_forget_focus(const struct client *c, const struct screen *keep)
 			s->focus = NULL;
 }
 
-void
-chara_focus(struct client *c)
+static void
+focus_common(struct client *c, bool raise)
 {
 	/* Asking where the pointer is costs a call into swc, and this runs on
 	 * every enter; there is only something to ask about during an overview. */
@@ -182,11 +182,28 @@ chara_focus(struct client *c)
 			chara_decorate(c, true);
 	}
 	swc_window_focus(c ? c->win : NULL);
-	/* In monocle every window is the same rectangle, so focusing one that is
-	 * behind another has to bring it forward; otherwise cycling through them
-	 * changes nothing you can see. */
-	if (c && chara_tiling_focus_raises(c))
+	/* Monocle overlaps every window, so focusing one that is behind another
+	 * has to bring it forward. Floating and maximized windows can also overlap
+	 * exactly; a programmatic focus (overview, workspace switch, focus step)
+	 * must raise them too, or the window that just took focus is still hidden
+	 * under the one that had it. Pointer hover must not raise unless the
+	 * configuration asks for it. */
+	if (raise && c && chara_tiling_focus_raises(c))
 		swc_window_raise(c->win);
+	else if (raise && c && !c->tiled)
+		swc_window_raise(c->win);
+}
+
+void
+chara_focus(struct client *c)
+{
+	focus_common(c, true);
+}
+
+void
+chara_focus_hover(struct client *c)
+{
+	focus_common(c, false);
 }
 
 static bool
@@ -267,8 +284,8 @@ chara_focus_step(int direction)
 
 /* ----------------------------------------------------------- workspaces */
 
-void
-chara_ws_go_to(struct screen *s, uint8_t ws)
+static void
+ws_go_to(struct screen *s, uint8_t ws, bool focus)
 {
 	if (!s || ws < 1 || ws > CHARA_WORKSPACES || ws == s->ws)
 		return;
@@ -279,7 +296,20 @@ chara_ws_go_to(struct screen *s, uint8_t ws)
 		swc_workspace_set_active(s->scr, ws);
 	chara_tiling_dirty(s, ws);
 	chara_sync_windows();
-	chara_focus(chara_first_on(s));
+	if (focus)
+		chara_focus(chara_first_on(s));
+}
+
+void
+chara_ws_go_to(struct screen *s, uint8_t ws)
+{
+	ws_go_to(s, ws, true);
+}
+
+void
+chara_ws_go_to_quiet(struct screen *s, uint8_t ws)
+{
+	ws_go_to(s, ws, false);
 }
 
 void
@@ -674,7 +704,7 @@ on_entered(void *data)
 		return;
 	if (c->scr)
 		wm.scr = c->scr;
-	chara_focus(c);
+	chara_focus_hover(c);
 	if (config.values.raise_on_hover)
 		swc_window_raise(c->win);
 }

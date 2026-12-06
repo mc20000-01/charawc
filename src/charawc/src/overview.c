@@ -37,7 +37,8 @@ static bool eligible(const struct client *c)
 	    (config.overview.include_minimized || !c->minimized);
 }
 
-void chara_overview_cancel(void)
+static void
+cancel_overview(bool focus)
 {
 	if (!overview.screen) return;
 	struct screen *screen = overview.screen;
@@ -53,8 +54,15 @@ void chara_overview_cancel(void)
 	swc_overview_end();
 	free(overview.layout); free(overview.draw);
 	overview.layout = NULL; overview.draw = NULL; overview.count = 0;
+	if (!focus) return;
 	if (saved && saved->visible && !saved->minimized) chara_focus(saved);
 	else chara_focus(chara_first_on(screen));
+}
+
+void
+chara_overview_cancel(void)
+{
+	cancel_overview(true);
 }
 
 static bool publish(void)
@@ -157,14 +165,14 @@ static void pick(uint32_t id)
 {
 	struct client *c = by_id(id);
 	if (!c) return;
-	chara_overview_cancel();
+	cancel_overview(false);
 	if (c->scr) {
 		wm.scr = c->scr;
-		chara_ws_go_to(c->scr, c->ws);
+		chara_ws_go_to_quiet(c->scr, c->ws);
 	}
 	if (c->minimized) chara_restore(c);
+	chara_focus_hover(c);
 	swc_window_raise(c->win);
-	chara_focus(c);
 }
 static void motion(void *data, int32_t x, int32_t y)
 {
