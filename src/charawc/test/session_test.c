@@ -1,16 +1,23 @@
 /*
- * Restart harness. It builds a small session, writes a snapshot with the real
- * chara_session_save, reads it back with chara_session_load, and checks that
- * floating geometry comes back. It then kills the recorded processes and
- * calls chara_session_relaunch, so the spawn stub sees exactly what a restart
- * would start again. VSCode windows share one process and must each get their
- * own launch.
+ * Restart harness. With no arguments it builds a small synthetic session,
+ * writes a snapshot with the real chara_session_save, reads it back with
+ * chara_session_load, and checks that floating geometry comes back. It then
+ * kills the recorded processes and calls chara_session_relaunch, so the spawn
+ * stub sees exactly what a restart would start again. VSCode windows share
+ * one process and must each get their own launch.
+ *
+ * With a snapshot path it validates a real snapshot taken from the running
+ * compositor: every window is applied to a fresh client and its workspace,
+ * geometry and state are compared with the file, then the processes are
+ * rewritten to dead PIDs and the relaunch is checked against the process
+ * lines. Nothing is started for real.
  *
  * The compositor functions session.c calls are stubbed here; the snapshot
  * format, matching and relaunch decision are the real ones.
  */
 #include <signal.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -19,14 +26,17 @@
 #include "config.h"
 #include "session.h"
 
+#define TEST_WINDOWS 128
+
 struct wm wm;
 struct config config;
 
 static struct swc_screen swc_screens[1];
 static struct screen screens[1];
-static struct swc_window swc_windows[3];
-static struct client clients[3];
-static pid_t window_pid[3];
+static struct swc_window swc_windows[TEST_WINDOWS];
+static struct client clients[TEST_WINDOWS];
+static pid_t window_pid[TEST_WINDOWS];
+static size_t window_count;
 
 static int failures;
 
@@ -47,7 +57,7 @@ swc_screen_get_name(const struct swc_screen *screen)
 pid_t
 swc_window_get_pid(struct swc_window *window)
 {
-	for (size_t i = 0; i < 3; ++i)
+	for (size_t i = 0; i < window_count; ++i)
 		if (&swc_windows[i] == window)
 			return window_pid[i];
 	return 0;
@@ -61,13 +71,13 @@ chara_startup_has_pid(pid_t pid)
 	return false;
 }
 
-static char *spawned[8][16];
+static char *spawned[TEST_WINDOWS][16];
 static size_t spawned_count;
 
 void
 chara_spawn(char *const *argv)
 {
-	if (spawned_count >= 8)
+	if (spawned_count >= TEST_WINDOWS)
 		return;
 	size_t argc = 0;
 	while (argv[argc] && argc < 15) {
@@ -160,14 +170,22 @@ chara_focus(struct client *client)
 /* ------------------------------------------------------------ helpers */
 
 static pid_t
-start_process(const char *seconds)
+start_process_in(const char *directory, const char *seconds)
 {
 	pid_t pid = fork();
 	if (pid == 0) {
+		if (directory && chdir(directory) != 0)
+			_exit(127);
 		execl("/bin/sleep", "sleep", seconds, (char *)NULL);
 		_exit(127);
 	}
 	return pid;
+}
+
+static pid_t
+start_process(const char *seconds)
+{
+	return start_process_in(NULL, seconds);
 }
 
 static void
@@ -192,6 +210,7 @@ setup(void)
 	memset(clients, 0, sizeof(clients));
 	memset(swc_windows, 0, sizeof(swc_windows));
 	memset(window_pid, 0, sizeof(window_pid));
+	window_count = 0;
 
 	screens[0].scr = &swc_screens[0];
 	screens[0].x = 0;
@@ -217,6 +236,8 @@ add_client(unsigned n, pid_t pid, const char *app_id, const char *title)
 	c->width = 1;
 	c->height = 1;
 	window_pid[n] = pid;
+	if (window_count <= n)
+		window_count = n + 1;
 	wl_list_insert(wm.clients.prev, &c->link);
 	return c;
 }
@@ -230,21 +251,268 @@ spawn_has(unsigned index, const char *arg)
 	return false;
 }
 
+/* ------------------------------------------------------ live snapshot */
+
+struct live_window {
+	pid_t pid;
+	uint8_t ws;
+	int32_t x, y;
+	uint32_t width, height;
+	bool tiled, fullscreen, maximized, minimized, hidden, pinned, focused;
+	unsigned order;
+	double main, cross;
+	char app_id[CHARA_APP_ID_MAX];
+	char title[512];
+};
+
+static bool
+decode_hex(const char *token, char *out, size_t size)
+{
+	size_t length;
+
+	if (!token)
+		return false;
+	if (!strcmp(token, "-")) {
+		if (!size)
+			return false;
+		out[0] = '\0';
+		return true;
+	}
+	length = strlen(token);
+	if (length % 2 || length / 2 >= size)
+		return false;
+	for (size_t i = 0; i < length / 2; ++i) {
+		unsigned value;
+		if (sscanf(token + i * 2, "%2x", &value) != 1)
+			return false;
+		out[i] = (char)value;
+	}
+	out[length / 2] = '\0';
+	return true;
+}
+
+static bool
+next_long(char **save, long *out)
+{
+	char *token = strtok_r(NULL, " \t\r\n", save);
+	char *end;
+
+	if (!token)
+		return false;
+	*out = strtol(token, &end, 10);
+	return end != token && !*end;
+}
+
+static bool
+next_text(char **save, char *out, size_t size)
+{
+	return decode_hex(strtok_r(NULL, " \t\r\n", save), out, size);
+}
+
+static size_t
+parse_snapshot(const char *path, struct live_window *out, size_t max,
+               size_t *processes, size_t *vscode_processes)
+{
+	FILE *file = fopen(path, "r");
+	char *line = NULL;
+	size_t capacity = 0, count = 0;
+	bool header = false;
+
+	*processes = *vscode_processes = 0;
+	if (!file)
+		return 0;
+	while (getline(&line, &capacity, file) > 0) {
+		char *save = NULL;
+		char *kind = strtok_r(line, " \t\r\n", &save);
+		if (!kind)
+			continue;
+		if (!header) {
+			char *version = strtok_r(NULL, " \t\r\n", &save);
+			header = version && !strcmp(kind, "charaWC-session");
+			continue;
+		}
+		if (!strcmp(kind, "process")) {
+			++*processes;
+			if (strstr(save, "2d2d6e65772d77696e646f77"))
+				++*vscode_processes;
+			continue;
+		}
+		if (strcmp(kind, "window") || count >= max)
+			continue;
+
+		struct live_window *w = &out[count];
+		long pid, ws, x, y, width, height, tiled, fullscreen, maximized;
+		long minimized, hidden, pinned, focused, order;
+		char monitor[64];
+		memset(w, 0, sizeof(*w));
+		if (!next_long(&save, &pid) || !next_long(&save, &ws) ||
+		    !next_long(&save, &x) || !next_long(&save, &y) ||
+		    !next_long(&save, &width) || !next_long(&save, &height) ||
+		    !next_long(&save, &tiled) ||
+		    !next_long(&save, &fullscreen) ||
+		    !next_long(&save, &maximized) ||
+		    !next_long(&save, &minimized) ||
+		    !next_long(&save, &hidden) || !next_long(&save, &pinned) ||
+		    !next_long(&save, &focused) ||
+		    !next_text(&save, monitor, sizeof(monitor)) ||
+		    !next_text(&save, w->app_id, sizeof(w->app_id)) ||
+		    !next_text(&save, w->title, sizeof(w->title)) ||
+		    !next_long(&save, &order) || ws < 1 || ws > CHARA_WORKSPACES ||
+		    width <= 0 || height <= 0)
+			continue;
+
+		w->pid = (pid_t)pid;
+		w->ws = (uint8_t)ws;
+		w->x = (int32_t)x;
+		w->y = (int32_t)y;
+		w->width = (uint32_t)width;
+		w->height = (uint32_t)height;
+		w->tiled = tiled != 0;
+		w->fullscreen = fullscreen != 0;
+		w->maximized = maximized != 0;
+		w->minimized = minimized != 0;
+		w->hidden = hidden != 0;
+		w->pinned = pinned != 0;
+		w->focused = focused != 0;
+		w->order = (unsigned)order;
+		char *main = strtok_r(NULL, " \t\r\n", &save);
+		char *cross = strtok_r(NULL, " \t\r\n", &save);
+		w->main = main ? strtod(main, NULL) : 1.0;
+		w->cross = cross ? strtod(cross, NULL) : 1.0;
+		++count;
+	}
+	free(line);
+	fclose(file);
+	return count;
+}
+
+static bool
+write_dead_snapshot(const char *path, const char *out, pid_t dead)
+{
+	FILE *in = fopen(path, "r");
+	FILE *file = fopen(out, "w");
+	char *line = NULL;
+	size_t capacity = 0;
+	bool ok = in && file;
+
+	if (!in || !file)
+		goto done;
+	while (getline(&line, &capacity, in) > 0) {
+		if (!strncmp(line, "process ", 8)) {
+			char *rest = strchr(line + 8, ' ');
+			fprintf(file, "process %ld%s", (long)dead,
+			        rest ? rest : "\n");
+		} else {
+			fputs(line, file);
+		}
+	}
+done:
+	free(line);
+	if (in)
+		fclose(in);
+	if (file && fclose(file) != 0)
+		ok = false;
+	return ok;
+}
+
+static void
+test_live_snapshot(const char *path)
+{
+	static struct live_window saved[TEST_WINDOWS];
+	char dead_path[1024];
+	size_t processes, vscode_processes;
+	size_t count = parse_snapshot(path, saved, TEST_WINDOWS, &processes,
+	                              &vscode_processes);
+	pid_t dead = 2000000;
+
+	while (kill(dead, 0) == 0)
+		++dead;
+
+	printf("live snapshot: %zu windows, %zu processes\n", count, processes);
+	check("the running compositor's snapshot parses",
+	      count > 0 && processes > 0);
+	check("the running compositor's snapshot loads",
+	      chara_session_load(path, false));
+
+	setup();
+	for (size_t i = 0; i < count; ++i)
+		add_client(i, saved[i].pid, saved[i].app_id, saved[i].title);
+	for (size_t i = 0; i < count; ++i)
+		chara_session_apply(&clients[i]);
+
+	bool placed = true, stated = true;
+	struct client *focused = NULL;
+	for (size_t i = 0; i < count; ++i) {
+		struct client *c = &clients[i];
+		if (c->ws != saved[i].ws)
+			placed = false;
+		if (!saved[i].tiled &&
+		    (c->x != saved[i].x || c->y != saved[i].y ||
+		     c->width != saved[i].width || c->height != saved[i].height))
+			placed = false;
+		if (c->tiled != saved[i].tiled ||
+		    c->fullscreen != saved[i].fullscreen ||
+		    c->maximized != saved[i].maximized ||
+		    (c->minimized != 0) != saved[i].minimized ||
+		    c->hidden != saved[i].hidden || c->pinned != saved[i].pinned)
+			stated = false;
+		if (saved[i].tiled &&
+		    (c->tile_order != saved[i].order ||
+		     c->tile_main != saved[i].main ||
+		     c->tile_cross != saved[i].cross))
+			stated = false;
+		if (saved[i].focused && !saved[i].minimized)
+			focused = c;
+	}
+	check("every live window keeps its workspace and floating geometry",
+	      placed);
+	check("every live window keeps its tiled and mode state", stated);
+	check("the live focus comes back", wm.cur == focused);
+
+	check("a copy with dead process IDs is written",
+	      write_dead_snapshot(path, dead_path, dead));
+	check("the dead copy loads", chara_session_load(dead_path, false));
+	spawned_count = 0;
+	chara_session_relaunch();
+	check("a restart starts every recorded process",
+	      spawned_count == processes);
+	size_t new_windows = 0;
+	for (size_t i = 0; i < spawned_count; ++i)
+		if (spawn_has(i, "--new-window"))
+			++new_windows;
+	check("each saved VSCode window keeps its own launch",
+	      new_windows == vscode_processes);
+	unlink(dead_path);
+}
+
 /* -------------------------------------------------------------- tests */
 
 static void
 test_restore_geometry_and_relaunch(void)
 {
 	const char *path = "/tmp/chara-session-test.state";
+	char workspace[256], links[512], main_file[512];
 	pid_t terminal, vscode;
 	struct client *client;
 	char line[1024];
 	unsigned windows = 0, processes = 0, vscode_processes = 0;
 	FILE *file;
 
+	snprintf(workspace, sizeof(workspace), "/tmp/chara-session-work-%ld",
+	         (long)getpid());
+	snprintf(links, sizeof(links), "%s/links.js", workspace);
+	snprintf(main_file, sizeof(main_file), "%s/main.c", workspace);
+	mkdir(workspace, 0700);
+	file = fopen(links, "w");
+	if (file)
+		fclose(file);
+	file = fopen(main_file, "w");
+	if (file)
+		fclose(file);
+
 	setup();
 	terminal = start_process("60");
-	vscode = start_process("60");
+	vscode = start_process_in(workspace, "60");
 	check("the test processes are running", terminal > 0 && vscode > 0);
 
 	client = add_client(0, terminal, "kitty", "shell");
@@ -334,15 +602,23 @@ test_restore_geometry_and_relaunch(void)
 	check("each VSCode window gets its own launch",
 	      spawned_count > 2 && spawn_has(1, "--new-window") &&
 	      spawn_has(2, "--new-window"));
+	check("and reopens the file named in its title",
+	      spawn_has(1, links) && spawn_has(2, main_file));
 
 	chara_session_finish();
 	unlink(path);
+	unlink(links);
+	unlink(main_file);
+	rmdir(workspace);
 }
 
 int
-main(void)
+main(int argc, char **argv)
 {
-	test_restore_geometry_and_relaunch();
+	if (argc > 1)
+		test_live_snapshot(argv[1]);
+	else
+		test_restore_geometry_and_relaunch();
 	printf("\n%s\n", failures ? "FAILURES" : "all ok");
 	return failures ? 1 : 0;
 }
