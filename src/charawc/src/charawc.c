@@ -892,6 +892,7 @@ reload_now(void *data)
 
 	struct client *client;
 	wl_list_for_each(client, &wm.clients, link) {
+		swc_window_set_opacity(client->win, config.values.opacity);
 		if (client->maximized || client->fullscreen)
 			chara_update_mode_geometry(client);
 		chara_decorate(client, wm.cur == client);

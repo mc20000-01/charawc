@@ -700,7 +700,7 @@ parse_appearance(lua_State *L, struct config *cfg, int index, const char *filena
 {
 	index = lua_absindex(L, index);
 	FIELDS(L, index, "appearance", "rings", "title", "titlebar", "cursor",
-	       "font", "wallpaper", "maximize");
+	       "font", "wallpaper", "maximize", "opacity");
 
 	if (field(L, index, "maximize")) {
 		int t = lua_gettop(L);
@@ -713,6 +713,10 @@ parse_appearance(lua_State *L, struct config *cfg, int index, const char *filena
 			cfg->values.maximize_titlebar = boolean(L, -1, "appearance.maximize.titlebar");
 			lua_pop(L, 1);
 		}
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "opacity")) {
+		cfg->values.opacity = integer(L, -1, "appearance.opacity", 0, 100) / 100.0;
 		lua_pop(L, 1);
 	}
 	if (field(L, index, "rings")) { parse_rings(L, cfg, -1); lua_pop(L, 1); }
@@ -1348,6 +1352,7 @@ chara_config_init(struct config *cfg)
 		/* Keep the frame on screen when a window is maximized. */
 		.maximize_borders = true,
 		.maximize_titlebar = true,
+		.opacity = 1.0,
 		.ring_count = 1,
 		.rings = {
 			{ .width = 2, .focused = 0xffdfb7eb, .unfocused = 0xff2a2633 },

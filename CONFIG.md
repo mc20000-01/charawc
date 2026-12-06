@@ -486,6 +486,24 @@ Apply it with `charactl reload`; changing a colour does not need a restart.
 An `#AARRGGBB` colour whose alpha is `ff` is opaque, so check the first two
 digits after `#` when a surface is supposed to be glass.
 
+### Window opacity
+
+Window content can be faded as a whole, independently of the client's own
+alpha and of the glass surfaces around it:
+
+```lua
+appearance = {
+    opacity = 94,   -- 0 invisible, 100 opaque, the default
+}
+```
+
+This fades the pixels a client draws; it does not blur them, and it does not
+change the titlebar or border, which keep the alpha in their own colours. A
+client that already draws translucent content keeps its alpha and the two
+multiply. `charactl reload` applies a new value to every open window without
+reconnecting anything. The cost is one extra blend per translucent window;
+opaque windows take the same path as before.
+
 ### Pinning
 
 The `pin` button keeps a window above the others, fullscreen ones included --

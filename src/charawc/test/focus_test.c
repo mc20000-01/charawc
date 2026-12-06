@@ -75,6 +75,8 @@ void swc_window_set_stacked(struct swc_window *w) {}
 static bool pinned_state[4];
 void swc_window_set_pinned(struct swc_window *w, bool p)
 { unsigned i = window_index(w); if (i < 4) pinned_state[i] = p; }
+static float last_opacity = -1;
+void swc_window_set_opacity(struct swc_window *w, float o) { last_opacity = o; }
 void swc_window_set_minimized(struct swc_window *w, bool m) {}
 void swc_window_set_workspace(struct swc_window *w, uint32_t ws) {}
 void swc_window_set_movable(struct swc_window *w, bool movable) {}
@@ -471,6 +473,19 @@ test_untiling_restores_the_window(void)
  * cycling through them changes nothing visible -- which is exactly what went
  * wrong the first time.
  */
+/* Windows open with whatever appearance.opacity says. */
+static void
+test_new_window_opacity(void)
+{
+	setup();
+	config.values.opacity = 0.88;
+	last_opacity = -1;
+	chara_new_window(&windows[0]);
+	check("a new window gets the configured content opacity",
+	      last_opacity > 0.87f && last_opacity < 0.89f);
+	config.values.opacity = 1.0;
+}
+
 static void
 test_monocle_focus_raises(void)
 {
@@ -1061,6 +1076,7 @@ main(void)
 	test_untiling_restores_the_window();
 	test_monocle_focus_raises();
 	test_floating_focus_raises();
+	test_new_window_opacity();
 	test_monocle_cycles_with_the_directions();
 	test_rule_can_float_and_pin();
 	test_each_workspace_keeps_its_own_layout();

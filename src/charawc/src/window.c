@@ -912,6 +912,7 @@ chara_new_window(struct swc_window *win)
 	win->motion_throttle_ms = CHARA_MOTION_THROTTLE_MS;
 	win->min_width = 1;
 	win->min_height = 1;
+	swc_window_set_opacity(win, config.values.opacity);
 
 	c->win = win;
 	c->scr = s;

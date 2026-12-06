@@ -26,6 +26,8 @@ struct values {
 	bool     fullscreen_follows_client;
 	/* Keep the border and the titlebar on screen while maximized. */
 	bool     maximize_borders, maximize_titlebar;
+	/* Window content opacity, 0 to 1. Frames keep their own glass alpha. */
+	double   opacity;
 	struct ring rings[CHARA_MAX_RINGS];
 	unsigned ring_count;
 	char     *title_format;
