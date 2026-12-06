@@ -2756,6 +2756,7 @@ int main(int argc, char **argv)
 	signal(SIGINT, handle_signal);
 	signal(SIGTERM, handle_signal);
 	signal(SIGUSR1, handle_signal);
+	signal(SIGPIPE, SIG_IGN);
 	app.display = wl_display_connect(NULL);
 	if (!app.display) {
 		fprintf(stderr, "charabar: couldn't connect to Wayland display\n");
@@ -2802,8 +2803,12 @@ int main(int argc, char **argv)
 		};
 		nfds_t nfds = app.volume_fd >= 0 ? 2 : 1;
 		if (wl_display_flush(app.display) < 0) {
-			if (errno != EAGAIN) break;
-			pollfds[0].events |= POLLOUT;
+			if (errno == EAGAIN)
+				pollfds[0].events |= POLLOUT;
+			else if (errno != EPIPE)
+				fprintf(stderr, "charabar: wayland flush: %s\n", strerror(errno));
+			if (errno != EAGAIN)
+				break;
 		}
 		int result = poll(pollfds, nfds,
 			next_timeout_ms(time(NULL), last_cpu, last_memory, last_network,

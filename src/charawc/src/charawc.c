@@ -27,6 +27,7 @@ static void translate_into(int32_t *, int32_t *, uint32_t, uint32_t,
                            const struct screen *, const struct screen *);
 static pid_t bar_pid;
 static bool bar_restarting;
+static struct wl_event_source *bar_respawn_timer;
 
 /* ---------------------------------------------------------- socket path */
 
@@ -264,6 +265,18 @@ signal_bar(int sig)
 		kill(bar_pid, sig);
 }
 
+static void spawn_bar(void);
+
+static int
+respawn_bar(void *data)
+{
+	(void)data;
+	bar_respawn_timer = NULL;
+	if (config.bar.enabled && bar_pid <= 0)
+		spawn_bar();
+	return 0;
+}
+
 static void
 spawn_bar(void)
 {
@@ -272,14 +285,23 @@ spawn_bar(void)
 	char *argv[] = { (char *)"charabar", (char *)"--settings",
 	    config.bar.source ? config.bar.source : (char *)"return {}", NULL };
 	bar_pid = chara_spawn_process(argv, true);
-	if (bar_pid < 0)
+	if (bar_pid < 0) {
 		bar_pid = 0;
+		if (config.bar.enabled && wm.loop && !bar_respawn_timer)
+			bar_respawn_timer = wl_event_loop_add_timer(wm.loop, respawn_bar, NULL);
+		if (bar_respawn_timer)
+			wl_event_source_timer_update(bar_respawn_timer, 1000);
+	}
 }
 
 /* charabar receives one settings snapshot, so changes require a restart. */
 static void
 update_bar(bool enabled, bool restart)
 {
+	if (!enabled && bar_respawn_timer) {
+		wl_event_source_remove(bar_respawn_timer);
+		bar_respawn_timer = NULL;
+	}
 	if (bar_pid > 0 && (!enabled || restart)) {
 		/* Respawn once the old bar is gone rather than here: two bars would
 		 * claim an exclusive zone each until the first finished exiting.
@@ -288,7 +310,7 @@ update_bar(bool enabled, bool restart)
 		signal_bar(SIGTERM);
 		return;
 	}
-	if (enabled && bar_pid <= 0)
+	if (enabled && bar_pid <= 0 && !bar_respawn_timer)
 		spawn_bar();
 }
 
@@ -300,7 +322,15 @@ chara_child_exited(pid_t pid)
 	bar_pid = 0;
 	if (bar_restarting) {
 		bar_restarting = false;
-		spawn_bar();
+		if (config.bar.enabled)
+			spawn_bar();
+		return;
+	}
+	if (config.bar.enabled && wm.loop) {
+		if (!bar_respawn_timer)
+			bar_respawn_timer = wl_event_loop_add_timer(wm.loop, respawn_bar, NULL);
+		if (bar_respawn_timer)
+			wl_event_source_timer_update(bar_respawn_timer, 1000);
 	}
 }
 
