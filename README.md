@@ -40,6 +40,13 @@ with `meson test -C src/neuwld/build --print-errorlogs` or
 build directories. The GitHub workflow runs the complete checks for pushes
 and pull requests.
 
+The session harness also runs against the live compositor:
+`src/charawc/test/restart_harness.sh` takes a `charactl snapshot`, then checks
+that every window's workspace, geometry, tiling and mode state can be applied
+and that each recorded process would be started. It rewrites process IDs
+before exercising relaunch, so nothing is started and the running session is
+not restarted.
+
 ## Dependencies
 
 Build tools: a C11 compiler, `make`, `meson`, `ninja`, `pkg-config`,

@@ -78,6 +78,35 @@ return {
 }
 ```
 
+### Settings at a glance
+
+Every top-level key is optional. This is the whole file, with the default each
+key falls back to:
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `mod` | `"logo"` | Modifier that `mod+` means in a binding. See [Key bindings](#key-bindings). |
+| `appearance` | built-in dark rings and titlebar off | Colours, borders, titlebars, titles, cursor and wallpaper. See [Borders](#borders), [Titlebars](#titlebars), [Window titles](#window-titles) and [Cursor and wallpaper](#cursor-and-wallpaper). |
+| `bar` | disabled | Starts `charabar`. See [The bar](#the-bar). |
+| `tiling` | disabled, master, 55%, 6px gaps | How workspaces tile. See [Tiling](#tiling). |
+| `overview` | monitor scope, labels on | The packed window picker. See [Overview](#overview). |
+| `bindings` | the built-in set | Keys and what they run. See [Key bindings](#key-bindings). |
+| `rules` | none | Per-application geometry, ids and tiling. See [Rules](#rules). |
+| `monitors` | the compositor's own layout | Connector positions. See [Monitors and workspaces](#monitors-and-workspaces). |
+| `exec_once` | none | Commands started once when the session starts. See [Starting programs](#starting-programs). |
+| `exec` | none | Commands run again on every configuration load. See [Starting programs](#starting-programs). |
+| `env` | none | Environment for everything charaWC starts. See [Environment](#environment). |
+| `raise_on_hover` | `false` | Whether hovering raises a window. See [Mouse](#mouse). |
+| `fullscreen_follows_client` | `false` | Whether a client's named monitor wins. See [Monitors and workspaces](#monitors-and-workspaces). |
+
+### What the file can use
+
+Configuration is data, not a script that may run programs. Lua's base, `table`,
+`string` and `math` libraries are available, and `os.getenv` reads a variable.
+`io`, `dofile`, `loadfile`, `load` and `os.execute` are not. `require` resolves
+only `palette`, from `palette.lua` beside `config.lua`, so colour hex values do
+not have to be copied. Programs are started only from `exec` and `exec_once`.
+
 Reload it with `charactl reload` or the `reload` action. A configuration that
 fails to parse is reported and the running one is kept, so a bad edit cannot
 take the session down; fix the file and reload again.
@@ -125,6 +154,13 @@ for a one-time restart from a charaWC that predates in-place restart, and it
 also relaunches the session's direct client processes because the old binary
 can neither re-exec nor hand off its clients. If the snapshot or the restart
 cannot be reached, the running session is left alone.
+
+A restart loads `config.lua` again before it disconnects anything, so a broken
+edit stops it early. `exec_once` commands are not run again for services that
+survived; the ones the snapshot starts are the recorded client processes.
+`env` applies to those relaunched clients and the new session, while `rules`
+only decide where a returning window is placed when the snapshot has no record
+for it.
 
 At startup there is no running configuration to fall back on, so:
 
