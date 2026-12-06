@@ -67,7 +67,7 @@ Optional: `dbus` for desktop portals and a polkit agent, PipeWire for audio,
 ## Install
 
 ```sh
-git clone --recurse-submodules https://github.com/paddle1407/charawc.git
+git clone --recurse-submodules https://github.com/mc20000-01/charawc.git
 cd charawc
 ./build.sh
 ```
