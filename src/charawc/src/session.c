@@ -185,6 +185,22 @@ ignored_process(char *const *argv)
 	       !strcmp(name, "charactl");
 }
 
+/* VSCode keeps every window in one process, so recording the process once
+ * brings back one window for all of them. Each window gets its own record
+ * and a --new-window flag instead. */
+static bool
+vscode_window(const struct session_window *w)
+{
+	static const char *const ids[] = {
+		"code", "code-oss", "code-insiders", "codium", "vscodium",
+	};
+
+	for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); ++i)
+		if (!strcmp(w->app_id, ids[i]))
+			return true;
+	return strstr(w->title, "Visual Studio Code") != NULL;
+}
+
 static unsigned long
 x11_cardinal(Display *dpy, Window window, const char *name)
 {
@@ -338,15 +354,31 @@ chara_session_save(const char *path)
 		 * A window from one of them must not be started twice. */
 		if (out->pid > 0 && saved_count < SESSION_PROCESSES &&
 		    !chara_startup_has_pid(out->pid)) {
+			bool vscode = vscode_window(out);
 			bool seen = false;
-			for (size_t i = 0; i < saved_count; ++i)
-				if (saved[i].pid == out->pid)
-					seen = true;
+			if (!vscode)
+				for (size_t i = 0; i < saved_count; ++i)
+					if (saved[i].pid == out->pid)
+						seen = true;
 			if (!seen) {
 				struct session_process *p = &saved[saved_count];
 				p->pid = out->pid;
 				if (read_cmdline(p->pid, &p->argv, &p->argc) &&
 				    !ignored_process(p->argv)) {
+					/* One launch per saved window, each asking for a
+					 * window of its own. */
+					if (vscode && p->argc + 1 < SESSION_ARGS) {
+						char **argv = realloc(p->argv,
+						                      (p->argc + 2) * sizeof(*argv));
+						if (argv) {
+							p->argv = argv;
+							p->argv[p->argc] = strdup("--new-window");
+							if (p->argv[p->argc]) {
+								++p->argc;
+								p->argv[p->argc] = NULL;
+							}
+						}
+					}
 					++saved_count;
 				} else {
 					for (size_t i = 0; i < p->argc; ++i)
