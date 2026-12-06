@@ -107,9 +107,21 @@ Configuration is data, not a script that may run programs. Lua's base, `table`,
 only `palette`, from `palette.lua` beside `config.lua`, so colour hex values do
 not have to be copied. Programs are started only from `exec` and `exec_once`.
 
-Reload it with `charactl reload` or the `reload` action. A configuration that
-fails to parse is reported and the running one is kept, so a bad edit cannot
-take the session down; fix the file and reload again.
+### Applying a change: reload, not restart
+
+`charactl reload` (or the `reload` action) re-reads `config.lua` without
+disconnecting anything. Windows keep their places, workspaces and monitors
+stay put, and the new appearance, bar values, bindings, rules, `env` and
+`exec` commands take effect. `exec_once` is not run again, and tiling layouts
+reset to what the file says while each workspace keeps whether it tiles.
+Nothing here needs a restart.
+
+A restart is only for loading a new binary: it disconnects clients and brings
+the session back. `charactl restart` does it in place on the same VT, while
+`update.sh` does it after building.
+
+A configuration that fails to parse is reported and the running one is kept,
+so a bad edit cannot take the session down; fix the file and reload again.
 
 ### Restarting after an update
 
@@ -442,7 +454,37 @@ bar = { background = "#cc0c0c0e" }
 
 An opaque `#RRGGBB` colour is still the default and is cheaper: it replaces
 the pixels instead of blending them. The generated palette carries ready-made
-values at `palette.glass.titlebar`, `.bar`, `.border` and `.highlight`.
+values at `palette.glass.titlebar`, `.bar`, `.border` and `.highlight`, so a
+whole glass session can be written without copying hex values:
+
+```lua
+local palette = require("palette")
+
+return {
+    appearance = {
+        titlebar = {
+            focused = { background = palette.glass.titlebar,
+                        foreground = palette.roles.fg },
+            unfocused = { background = palette.glass.titlebar,
+                          foreground = palette.roles.fgMuted },
+        },
+        rings = {
+            { width = 2, focused = palette.glass.border,
+              unfocused = palette.roles.border },
+        },
+    },
+    bar = {
+        background = palette.glass.bar,
+        foreground = palette.roles.fg,
+        accent = palette.roles.accent,
+        muted = palette.roles.fgMuted,
+    },
+}
+```
+
+Apply it with `charactl reload`; changing a colour does not need a restart.
+An `#AARRGGBB` colour whose alpha is `ff` is opaque, so check the first two
+digits after `#` when a surface is supposed to be glass.
 
 ### Pinning
 
