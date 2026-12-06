@@ -60,9 +60,18 @@ while IFS= read -r lib; do
 	install -m 755 -- "$(readlink -f -- "$lib")" "$BUILT/lib/$(basename -- "$lib")"
 	copied=$((copied + 1))
 done <<EOF
-$(ldd "$ROOT/src/charawc/charawc" 2>/dev/null |
+$(LD_LIBRARY_PATH="$ROOT/prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$ROOT/src/charawc/charawc" 2>/dev/null |
   sed -n "s|.* => \($ROOT/prefix/lib/.*\) (0x[0-9a-f]*)\$|\1|p")
 EOF
+# Fallback: copy any unresolved build-tree libs that exist in prefix.
+for name in libswc.so libspng.so libspng.so.0; do
+	lib="$ROOT/prefix/lib/$name"
+	[ -f "$lib" ] || continue
+	dest="$BUILT/lib/$(basename -- "$lib")"
+	[ -f "$dest" ] && continue
+	install -m 755 -- "$(readlink -f -- "$lib")" "$dest"
+	copied=$((copied + 1))
+done
 if [ "$copied" -eq 0 ]; then
 	echo "install.sh: warning: no build-tree libraries were found to copy;" >&2
 	echo "  the installed session may depend on $ROOT staying in place" >&2
@@ -175,7 +184,7 @@ chmod 644 "$DESKTOP"
 
 # charawc owns the starter configuration, so that a first run from the build
 # tree seeds the same file this does. It never overwrites an existing one.
-"$BUILT/charawc" --write-config
+LD_LIBRARY_PATH="$BUILT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$BUILT/charawc" --write-config
 
 echo "installed into $CONFIG_DIR"
 echo
