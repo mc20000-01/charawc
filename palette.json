@@ -20,12 +20,6 @@
     "sky": "#bcd5ef",
     "butter": "#efdfbc"
   },
-  "derived": {
-    "primary": {"h": 286, "s": 56, "l": 82},
-    "secondary": {"h": 304, "s": 38, "l": 68},
-    "deep": {"h": 286, "s": 36, "l": 24},
-    "vivid": {"h": 286, "s": 68, "l": 54}
-  },
   "roles": {
     "bg": "canvas",
     "bgAlt": "surface",

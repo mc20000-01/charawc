@@ -3,6 +3,7 @@ import json
 import math
 import os
 import argparse
+import shutil
 from pathlib import Path
 
 def clamp(v, lo, hi):
@@ -47,8 +48,41 @@ def withAlpha(hexColor, alpha):
   r, g, b = hexToRgb(hexColor)
   return 'rgba(%d, %d, %d, %.3f)' % (r, g, b, alpha)
 
+def requireHex(value, label):
+  if not isinstance(value, str) or len(value) not in (7, 9) or value[0] != '#':
+    raise SystemExit(f'palette: {label} must be #RRGGBB or #AARRGGBB')
+  try:
+    int(value[1:], 16)
+  except ValueError:
+    raise SystemExit(f'palette: {label} is not hexadecimal')
+  return value
+
+def validatePalette(palette):
+  required = ['canvas', 'surface', 'indigo', 'mauve', 'petal', 'orchid',
+              'lilac', 'lavender', 'purple', 'grape', 'charcoal', 'magenta',
+              'mint', 'sky', 'butter']
+  colors = palette.get('colors')
+  if not isinstance(colors, dict):
+    raise SystemExit('palette: colors must be an object')
+  for name in required:
+    if name not in colors:
+      raise SystemExit(f'palette: missing colors.{name}')
+    requireHex(colors[name], f'colors.{name}')
+  seed = palette.get('seedHue', 286)
+  if not isinstance(seed, (int, float)) or not 0 <= seed < 360:
+    raise SystemExit('palette: seedHue must be 0 to 359')
+  radius = palette.get('radius', 12)
+  if not isinstance(radius, int) or not 0 <= radius <= 64:
+    raise SystemExit('palette: radius must be an integer from 0 to 64')
+  if palette.get('dark', True) is not True:
+    raise SystemExit('palette: this theme is dark only')
+  for name, value in palette.get('roles', {}).items():
+    if isinstance(value, str):
+      requireHex(value, f'roles.{name}') if value.startswith('#') else None
+  return palette
+
 def loadPalette(path):
-  palette = json.loads(Path(path).read_text())
+  palette = validatePalette(json.loads(Path(path).read_text()))
   colors = dict(palette['colors'])
   seed = palette.get('seedHue', 286)
   derivedSpec = palette.get('derived', {})
@@ -88,8 +122,10 @@ def ensure(path):
   return path
 
 def writeFile(path, content):
-  ensure(path)
-  Path(path).write_text(content)
+  target = Path(ensure(path))
+  temporary = target.with_name(target.name + '.tmp')
+  temporary.write_text(content)
+  os.replace(temporary, target)
   print(path)
 
 def gtkSettings():
@@ -582,7 +618,14 @@ def qtConf(p):
       parts.append(qtColorString(value))
       parts.append(qtColorString(value))
     return ', '.join(parts)
-  inactive = makeGroup(active)
+  inactive = [
+    ('window', c['bg']), ('windowText', c['fgMuted']), ('base', c['bgAlt']),
+    ('alternateBase', c['bgRaised']), ('toolTipBase', c['bgRaised']), ('toolTipText', c['fgMuted']),
+    ('text', c['fgMuted']), ('button', c['bgRaised']), ('buttonText', c['fgMuted']),
+    ('brightText', c['fgMuted']), ('highlight', mix(c['accentDeep'], c['accent'], 0.30)),
+    ('highlightedText', c['fg']), ('link', c['accent']), ('linkVisited', c['accentAlt']),
+    ('placeholderText', c['fgMuted'])
+  ]
   disabled = [
     ('window', c['bg']), ('windowText', mix(c['fgMuted'], c['bg'], 0.35)), ('base', c['bgAlt']),
     ('alternateBase', c['bgRaised']), ('toolTipBase', c['bgRaised']), ('toolTipText', mix(c['fgMuted'], c['bg'], 0.35)),
@@ -592,7 +635,7 @@ def qtConf(p):
     ('placeholderText', mix(c['fgMuted'], c['bg'], 0.45))
   ]
   activeStr = makeGroup(active)
-  inactiveStr = makeGroup(active)
+  inactiveStr = makeGroup(inactive)
   disabledStr = makeGroup(disabled)
   return f'''[Appearance]
 color_scheme_path=
@@ -680,8 +723,12 @@ def fontconfigXml():
 def paletteLua(p):
   c = p['resolved']
   r = p['roleColors']
+  order = ['canvas','surface','indigo','mauve','petal','orchid','lilac',
+           'lavender','purple','grape','charcoal','magenta','mint','sky',
+           'butter','primary','secondary','deep','vivid']
+  names = order + [k for k in c if k not in order]
   lines = ['local palette = {', '  colors = {']
-  for k in ['canvas','surface','indigo','mauve','petal','orchid','lilac','lavender','purple','grape','charcoal','magenta','mint','sky','butter','primary','secondary','deep','vivid']:
+  for k in names:
     lines.append(f"    {k} = '{c[k]}',")
   lines.append('  },')
   lines.append('  roles = {')
@@ -745,12 +792,20 @@ def generate(palettePath, home, outDir=None):
   writeFile(themeRoot / 'fontconfig/fonts.conf', fontconfigXml())
   return p
 
-def install(palettePath, home):
-  p = generate(palettePath, home)
+def backupFile(path):
+  target = Path(path)
+  if target.exists():
+    backup = target.with_name(target.name + '.bak')
+    if not backup.exists() or backup.read_bytes() != target.read_bytes():
+      shutil.copy2(target, backup)
+      print(f'backed up {target} -> {backup}')
+
+def install(palettePath, home, outDir='generated-theme'):
+  p = generate(palettePath, home, outDir)
   home = Path(home)
   cfg = home / '.config'
   local = home / '.local/share'
-  src = Path.cwd() / 'generated-theme'
+  src = Path(outDir)
   mappings = [
     (src / 'gtk-3.0/settings.ini', cfg / 'gtk-3.0/settings.ini'),
     (src / 'gtk-3.0/gtk.css', cfg / 'gtk-3.0/gtk.css'),
@@ -767,7 +822,10 @@ def install(palettePath, home):
   ]
   for s, d in mappings:
     ensure(d)
-    d.write_text(s.read_text())
+    backupFile(d)
+    temporary = Path(str(d) + '.tmp')
+    temporary.write_text(s.read_text())
+    os.replace(temporary, d)
     print(f'installed {d}')
   print('done')
 
@@ -779,7 +837,7 @@ def main():
   parser.add_argument('--install', action='store_true')
   args = parser.parse_args()
   if args.install:
-    install(args.palette, args.home)
+    install(args.palette, args.home, args.out)
   else:
     generate(args.palette, args.home, args.out)
 
