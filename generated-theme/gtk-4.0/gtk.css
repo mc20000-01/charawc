@@ -1,0 +1,120 @@
+@define-color sand_bg #000000;
+@define-color sand_bg_alt #0c0c0e;
+@define-color sand_bg_raised #141418;
+@define-color sand_fg #efe7f2;
+@define-color sand_fg_muted #be97c6;
+@define-color sand_accent #dfb7eb;
+@define-color sand_accent_alt #cc8ec8;
+@define-color sand_border #2a2633;
+@define-color sand_danger #c22887;
+@define-color sand_success #bcefd5;
+@define-color sand_warning #efdfbc;
+
+* {
+  border-radius: 12px;
+  outline-color: #dfb7eb;
+}
+
+window, .background {
+  background-color: @sand_bg;
+  color: @sand_fg;
+}
+
+button {
+  background-image: none;
+  background-color: @sand_bg_raised;
+  color: @sand_fg;
+  border: 1px solid @sand_border;
+  border-radius: 12px;
+  padding: 4px 10px;
+}
+
+button:hover {
+  background-color: #39313e;
+  border-color: #dfb7eb;
+}
+
+button:checked, button.suggested-action {
+  background-color: #7e5988;
+  color: @sand_fg;
+  border-color: @sand_accent;
+}
+
+entry, textview, .view {
+  background-color: @sand_bg_alt;
+  color: @sand_fg;
+  border: 1px solid @sand_border;
+  border-radius: 12px;
+}
+
+entry:focus, textview:focus {
+  border-color: @sand_accent;
+  box-shadow: 0 0 0 1px @sand_accent;
+}
+
+headerbar, .titlebar {
+  background-image: none;
+  background-color: @sand_bg_alt;
+  color: @sand_fg;
+  border-bottom: 1px solid @sand_border;
+}
+
+popover, menu, .menu, .context-menu {
+  background-color: @sand_bg_raised;
+  color: @sand_fg;
+  border: 1px solid @sand_border;
+  border-radius: 12px;
+}
+
+tooltip {
+  background-color: @sand_bg_raised;
+  color: @sand_fg;
+  border: 1px solid @sand_border;
+  border-radius: 12px;
+}
+
+selection, *:selected {
+  background-color: #8c6897;
+  color: @sand_fg;
+}
+
+scrollbar slider {
+  background-color: #574a61;
+  border-radius: 12px;
+  min-width: 6px;
+  min-height: 6px;
+}
+
+check, radio {
+  background-color: @sand_bg_alt;
+  border: 1px solid @sand_border;
+}
+
+check:checked, radio:checked {
+  background-color: @sand_accent;
+  color: @sand_bg;
+}
+
+@define-color accent_bg_color #dfb7eb;
+@define-color accent_fg_color #000000;
+@define-color accent_color #dfb7eb;
+@define-color window_bg_color #000000;
+@define-color window_fg_color #efe7f2;
+@define-color view_bg_color #0c0c0e;
+@define-color view_fg_color #efe7f2;
+@define-color headerbar_bg_color #0c0c0e;
+@define-color headerbar_fg_color #efe7f2;
+@define-color card_bg_color #141418;
+@define-color card_fg_color #efe7f2;
+@define-color popover_bg_color #141418;
+@define-color popover_fg_color #efe7f2;
+@define-color dialog_bg_color #141418;
+@define-color dialog_fg_color #efe7f2;
+@define-color sidebar_bg_color #0c0c0e;
+@define-color sidebar_fg_color #efe7f2;
+@define-color warning_bg_color #efdfbc;
+@define-color warning_fg_color #000000;
+@define-color error_bg_color #c22887;
+@define-color error_fg_color #efe7f2;
+@define-color success_bg_color #bcefd5;
+@define-color success_fg_color #000000;

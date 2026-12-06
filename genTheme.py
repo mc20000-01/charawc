@@ -1,0 +1,787 @@
+#!/usr/bin/env python3
+import json
+import math
+import os
+import argparse
+from pathlib import Path
+
+def clamp(v, lo, hi):
+  return lo if v < lo else hi if v > hi else v
+
+def hslToRgb(h, s, l):
+  h = (h % 360) / 360.0
+  s = clamp(s, 0, 100) / 100.0
+  l = clamp(l, 0, 100) / 100.0
+  def hue(p, q, t):
+    if t < 0: t += 1
+    if t > 1: t -= 1
+    if t < 1/6: return p + (q - p) * 6 * t
+    if t < 1/2: return q
+    if t < 2/3: return p + (q - p) * (2/3 - t) * 6
+    return p
+  if s == 0:
+    r = g = b = l
+  else:
+    q = l * (1 + s) if l < 0.5 else l + s - l * s
+    p = 2 * l - q
+    r = hue(p, q, h + 1/3)
+    g = hue(p, q, h)
+    b = hue(p, q, h - 1/3)
+  return tuple(int(round(clamp(x, 0, 1) * 255)) for x in (r, g, b))
+
+def rgbToHex(rgb):
+  return '#%02x%02x%02x' % rgb
+
+def hexToRgb(hexColor):
+  h = hexColor.lstrip('#')
+  if len(h) == 8:
+    h = h[2:]
+  return tuple(int(h[i:i+2], 16) for i in (0, 2, 4))
+
+def mix(a, b, t):
+  ar, ag, ab = hexToRgb(a)
+  br, bg, bb = hexToRgb(b)
+  return rgbToHex((int(round(ar + (br-ar)*t)), int(round(ag + (bg-ag)*t)), int(round(ab + (bb-ab)*t))))
+
+def withAlpha(hexColor, alpha):
+  r, g, b = hexToRgb(hexColor)
+  return 'rgba(%d, %d, %d, %.3f)' % (r, g, b, alpha)
+
+def loadPalette(path):
+  palette = json.loads(Path(path).read_text())
+  colors = dict(palette['colors'])
+  seed = palette.get('seedHue', 286)
+  derivedSpec = palette.get('derived', {})
+  defaults = {
+    'primary': {'h': seed, 's': 56, 'l': 82},
+    'secondary': {'h': (seed + 18) % 360, 's': 38, 'l': 68},
+    'deep': {'h': seed, 's': 36, 'l': 24},
+    'vivid': {'h': seed, 's': 68, 'l': 54},
+  }
+  for name, spec in defaults.items():
+    spec = derivedSpec.get(name, spec)
+    colors[name] = rgbToHex(hslToRgb(spec['h'], spec['s'], spec['l']))
+  roles = {}
+  for role, value in palette.get('roles', {}).items():
+    roles[role] = colors.get(value, value)
+  roles.setdefault('bg', colors['canvas'])
+  roles.setdefault('bgAlt', colors['surface'])
+  roles.setdefault('bgRaised', '#141418')
+  roles.setdefault('fg', '#efe7f2')
+  roles.setdefault('fgMuted', colors['lilac'])
+  roles.setdefault('accent', colors['primary'])
+  roles.setdefault('accentAlt', colors['secondary'])
+  roles.setdefault('accentDeep', colors['deep'])
+  roles.setdefault('accentVivid', colors['vivid'])
+  roles.setdefault('border', '#2a2633')
+  roles.setdefault('borderFocus', colors['primary'])
+  roles.setdefault('danger', colors['magenta'])
+  roles.setdefault('success', colors['mint'])
+  roles.setdefault('warning', colors['butter'])
+  roles.setdefault('info', colors['sky'])
+  palette['resolved'] = colors
+  palette['roleColors'] = roles
+  return palette
+
+def ensure(path):
+  Path(path).parent.mkdir(parents=True, exist_ok=True)
+  return path
+
+def writeFile(path, content):
+  ensure(path)
+  Path(path).write_text(content)
+  print(path)
+
+def gtkSettings():
+  return '''[Settings]
+gtk-application-prefer-dark-theme=1
+gtk-theme-name=Adwaita-dark
+gtk-icon-theme-name=sand
+gtk-cursor-theme-name=SandCursor
+gtk-cursor-theme-size=24
+gtk-font-name=Sans 10
+gtk-monospace-font-name=Sarasa Mono J Nerd Font 10
+'''
+
+def gtkCss(p):
+  c = p['roleColors']
+  r = p.get('radius', 12)
+  return f'''@define-color sand_bg {c['bg']};
+@define-color sand_bg_alt {c['bgAlt']};
+@define-color sand_bg_raised {c['bgRaised']};
+@define-color sand_fg {c['fg']};
+@define-color sand_fg_muted {c['fgMuted']};
+@define-color sand_accent {c['accent']};
+@define-color sand_accent_alt {c['accentAlt']};
+@define-color sand_border {c['border']};
+@define-color sand_danger {c['danger']};
+@define-color sand_success {c['success']};
+@define-color sand_warning {c['warning']};
+
+* {{
+  border-radius: {r}px;
+  outline-color: {c['accent']};
+}}
+
+window, .background {{
+  background-color: @sand_bg;
+  color: @sand_fg;
+}}
+
+button {{
+  background-image: none;
+  background-color: @sand_bg_raised;
+  color: @sand_fg;
+  border: 1px solid @sand_border;
+  border-radius: {r}px;
+  padding: 4px 10px;
+}}
+
+button:hover {{
+  background-color: {mix(c['bgRaised'], c['accent'], 0.18)};
+  border-color: {c['accent']};
+}}
+
+button:checked, button.suggested-action {{
+  background-color: {mix(c['accentDeep'], c['accent'], 0.35)};
+  color: @sand_fg;
+  border-color: @sand_accent;
+}}
+
+entry, textview, .view {{
+  background-color: @sand_bg_alt;
+  color: @sand_fg;
+  border: 1px solid @sand_border;
+  border-radius: {r}px;
+}}
+
+entry:focus, textview:focus {{
+  border-color: @sand_accent;
+  box-shadow: 0 0 0 1px @sand_accent;
+}}
+
+headerbar, .titlebar {{
+  background-image: none;
+  background-color: @sand_bg_alt;
+  color: @sand_fg;
+  border-bottom: 1px solid @sand_border;
+}}
+
+popover, menu, .menu, .context-menu {{
+  background-color: @sand_bg_raised;
+  color: @sand_fg;
+  border: 1px solid @sand_border;
+  border-radius: {r}px;
+}}
+
+tooltip {{
+  background-color: @sand_bg_raised;
+  color: @sand_fg;
+  border: 1px solid @sand_border;
+  border-radius: {r}px;
+}}
+
+selection, *:selected {{
+  background-color: {mix(c['accentDeep'], c['accent'], 0.45)};
+  color: @sand_fg;
+}}
+
+scrollbar slider {{
+  background-color: {mix(c['border'], c['accent'], 0.25)};
+  border-radius: {r}px;
+  min-width: 6px;
+  min-height: 6px;
+}}
+
+check, radio {{
+  background-color: @sand_bg_alt;
+  border: 1px solid @sand_border;
+}}
+
+check:checked, radio:checked {{
+  background-color: @sand_accent;
+  color: @sand_bg;
+}}
+'''
+
+def gtk4Css(p):
+  c = p['roleColors']
+  r = p.get('radius', 12)
+  return gtkCss(p) + f'''
+@define-color accent_bg_color {c['accent']};
+@define-color accent_fg_color {c['bg']};
+@define-color accent_color {c['accent']};
+@define-color window_bg_color {c['bg']};
+@define-color window_fg_color {c['fg']};
+@define-color view_bg_color {c['bgAlt']};
+@define-color view_fg_color {c['fg']};
+@define-color headerbar_bg_color {c['bgAlt']};
+@define-color headerbar_fg_color {c['fg']};
+@define-color card_bg_color {c['bgRaised']};
+@define-color card_fg_color {c['fg']};
+@define-color popover_bg_color {c['bgRaised']};
+@define-color popover_fg_color {c['fg']};
+@define-color dialog_bg_color {c['bgRaised']};
+@define-color dialog_fg_color {c['fg']};
+@define-color sidebar_bg_color {c['bgAlt']};
+@define-color sidebar_fg_color {c['fg']};
+@define-color warning_bg_color {c['warning']};
+@define-color warning_fg_color {c['bg']};
+@define-color error_bg_color {c['danger']};
+@define-color error_fg_color {c['fg']};
+@define-color success_bg_color {c['success']};
+@define-color success_fg_color {c['bg']};
+'''
+
+def kvantumConfig(p):
+  c = p['roleColors']
+  def q(hexColor):
+    r, g, b = hexToRgb(hexColor)
+    return f'#{r},{g},{b}'
+  return f'''[%General]
+author=sand
+comment=SandUI dark theme
+left_tabs=true
+attached_tabs=false
+embedded_tabs=false
+joined_inactive_tabs=true
+composite=true
+menu_shadow_depth=6
+tooltip_shadow_depth=2
+splitter_width=7
+scroll_width=10
+scroll_arrows=false
+scroll_min_extent=36
+slider_width=4
+slider_handle_width=16
+slider_handle_length=16
+center_toolbar_handle=true
+check_size=16
+textless_progressbar=false
+progressbar_thickness=4
+menubar_mouse_tracking=true
+toolbutton_style=0
+click_behavior=0
+translucent_windows=false
+blurring=false
+popup_blurring=false
+vertical_spin_indicators=false
+spin_button_width=20
+fill_rubberband=false
+merge_menubar_with_toolbar=true
+small_icon_size=16
+large_icon_size=32
+button_icon_size=16
+toolbar_icon_size=16
+combo_as_lineedit=true
+combo_focus_rect=false
+groupbox_top_label=true
+inline_spin_indicators=true
+layout_spacing=4
+layout_margin=4
+scrollbar_in_view=false
+transient_scrollbar=false
+transient_groove=false
+submenu_overlap=0
+tooltip_delay=-1
+tree_branch_line=true
+no_window_pattern=false
+opaque=kaffeine,kmplayer,subtitlecomposer,kdenlive,vlc,smplayer,smplayer2,avidemux,avidemux2_qt4,avidemux3_qt4,avidemux3_qt5,kamoso,QtCreator,VirtualBox,VirtualBoxVM,trojita,dragon,digikam
+reduce_window_opacity=0
+respect_DE=true
+scrollable_menu=true
+submenu_delay=250
+
+[GeneralColors]
+window.color={q(c['bg'])}
+base.color={q(c['bgAlt'])}
+alt.base.color={q(c['bgRaised'])}
+button.color={q(c['bgRaised'])}
+light.color={q(mix(c['bgRaised'], c['fg'], 0.08))}
+mid.light.color={q(mix(c['bgRaised'], c['fg'], 0.05))}
+dark.color={q(c['bg'])}
+mid.color={q(c['border'])}
+highlight.color={q(mix(c['accentDeep'], c['accent'], 0.45))}
+inactive.highlight.color={q(mix(c['accentDeep'], c['accent'], 0.25))}
+text.color={q(c['fg'])}
+window.text.color={q(c['fg'])}
+button.text.color={q(c['fg'])}
+disabled.text.color={q(mix(c['fgMuted'], c['bg'], 0.35))}
+tooltip.text.color={q(c['fg'])}
+highlight.text.color={q(c['fg'])}
+link.color={q(c['accent'])}
+link.visited.color={q(c['accentAlt'])}
+progress.indicator.text.color={q(c['fg'])}
+
+[Hacks]
+transparent_ktitle_label=true
+transparent_dolphin_view=false
+transparent_pcmanfm_sidepane=false
+blur_translucent=false
+transparent_menutitle=false
+respect_darkness=true
+force_size_grip=true
+iconless_pushbutton=true
+iconless_menu=false
+disabled_icon_opacity=70
+lxqtmainmenu_iconsize=16
+normal_default_pushbutton=true
+single_top_toolbar=true
+tint_on_mouseover=0
+transparent_pcmanfm_view=false
+no_selection_tint=true
+transparent_arrow_button=true
+
+[PanelButtonCommand]
+frame=true
+frame.element=button
+frame.top=4
+frame.bottom=4
+frame.left=4
+frame.right=4
+interior=true
+interior.element=button
+indicator.size=8
+text.normal.color={q(c['fg'])}
+text.focus.color={q(c['fg'])}
+text.press.color={q(c['fg'])}
+text.toggle.color={q(c['fg'])}
+text.shadow=0
+text.margin=4
+text.iconspacing=4
+indicator.element=arrow
+text.margin.top=2
+text.margin.bottom=2
+text.margin.left=4
+text.margin.right=4
+frame.expansion=0
+
+[PanelButtonTool]
+inherits=PanelButtonCommand
+
+[ToolbarButton]
+inherits=PanelButtonCommand
+
+[Dock]
+inherits=PanelButtonCommand
+interior.element=dock
+frame.element=dock
+frame.top=1
+frame.bottom=1
+frame.left=1
+frame.right=1
+text.normal.color={q(c['fg'])}
+
+[DockTitle]
+inherits=PanelButtonCommand
+frame=false
+interior=false
+text.normal.color={q(c['fg'])}
+text.focus.color={q(c['fg'])}
+text.bold=true
+
+[IndicatorSpinBox]
+inherits=PanelButtonCommand
+frame=true
+interior=true
+frame.top=2
+frame.bottom=2
+frame.left=2
+frame.right=2
+indicator.element=spin
+indicator.size=8
+text.normal.color={q(c['fg'])}
+
+[LineEdit]
+inherits=PanelButtonCommand
+frame.element=lineedit
+interior.element=lineedit
+text.margin.left=4
+text.margin.right=4
+
+[DropDownButton]
+inherits=PanelButtonCommand
+indicator.element=arrow-down
+
+[ToolboxTab]
+inherits=PanelButtonCommand
+text.normal.color={q(c['fg'])}
+text.focus.color={q(c['accent'])}
+
+[Tab]
+inherits=PanelButtonCommand
+focusFrame=true
+interior.element=tab
+frame.element=tab
+indicator.element=tab
+text.normal.color={q(c['fgMuted'])}
+text.focus.color={q(c['fg'])}
+text.toggle.color={q(c['fg'])}
+
+[TreeExpander]
+inherits=PanelButtonCommand
+indicator.element=arrow
+
+[FolderPlus]
+inherits=PanelButtonCommand
+indicator.element=plus
+
+[FolderMinus]
+inherits=PanelButtonCommand
+indicator.element=minus
+
+[HeaderSection]
+inherits=PanelButtonCommand
+interior.element=header
+frame.element=header
+frame.top=1
+frame.bottom=1
+frame.left=1
+frame.right=1
+text.normal.color={q(c['fg'])}
+text.focus.color={q(c['accent'])}
+text.toggle.color={q(c['fg'])}
+
+[MenuBar]
+inherits=PanelButtonCommand
+frame=false
+interior=false
+
+[MenuBarItem]
+inherits=PanelButtonCommand
+interior=true
+interior.element=menubaritem
+frame.element=menubaritem
+text.normal.color={q(c['fg'])}
+text.focus.color={q(c['accent'])}
+
+[Menu]
+inherits=PanelButtonCommand
+frame.top=6
+frame.bottom=6
+frame.left=6
+frame.right=6
+frame.element=menu
+interior.element=menu
+text.normal.color={q(c['fg'])}
+
+[MenuItem]
+inherits=PanelButtonCommand
+frame=true
+frame.element=menuitem
+interior.element=menuitem
+text.normal.color={q(c['fg'])}
+text.focus.color={q(c['fg'])}
+text.margin.top=2
+text.margin.bottom=2
+text.margin.left=6
+text.margin.right=6
+
+[Progressbar]
+inherits=PanelButtonCommand
+frame.element=progress
+interior.element=progress
+text.normal.color={q(c['fg'])}
+text.focus.color={q(c['fg'])}
+text.press.color={q(c['fg'])}
+text.toggle.color={q(c['fg'])}
+
+[ProgressbarContents]
+inherits=PanelButtonCommand
+frame=true
+frame.element=progress-pattern
+interior.element=progress-pattern
+
+[ItemView]
+inherits=PanelButtonCommand
+frame.element=itemview
+interior.element=itemview
+text.margin=2
+text.normal.color={q(c['fg'])}
+text.focus.color={q(c['fg'])}
+text.press.color={q(c['fg'])}
+text.toggle.color={q(c['fg'])}
+
+[Splitter]
+inherits=PanelButtonCommand
+interior.element=splitter
+frame.element=splitter
+frame.top=0
+frame.bottom=0
+frame.left=1
+frame.right=1
+
+[Scrollbar]
+inherits=PanelButtonCommand
+
+[ScrollbarSlider]
+inherits=PanelButtonCommand
+frame.element=scrollbarslider
+interior.element=scrollbarslider
+frame.top=2
+frame.bottom=2
+frame.left=2
+frame.right=2
+
+[ScrollbarGroove]
+inherits=PanelButtonCommand
+interior=false
+frame=false
+
+[Slider]
+inherits=PanelButtonCommand
+frame.element=slider
+interior.element=slider
+frame.top=2
+frame.bottom=2
+frame.left=2
+frame.right=2
+
+[SliderCursor]
+inherits=PanelButtonCommand
+frame=false
+interior.element=slidercursor
+
+[SizeGrip]
+inherits=PanelButtonCommand
+indicator.element=resize-grip
+
+[ToolTip]
+inherits=PanelButtonCommand
+frame.top=4
+frame.bottom=4
+frame.left=4
+frame.right=4
+interior=true
+interior.element=tooltip
+frame.element=tooltip
+text.normal.color={q(c['fg'])}
+
+[Window]
+interior=true
+interior.element=window
+'''
+
+def qtColorString(hexColor):
+  r, g, b = hexToRgb(hexColor)
+  return f'{r}, {g}, {b}'
+
+def qtConf(p):
+  c = p['roleColors']
+  active = [
+    ('window', c['bg']), ('windowText', c['fg']), ('base', c['bgAlt']),
+    ('alternateBase', c['bgRaised']), ('toolTipBase', c['bgRaised']), ('toolTipText', c['fg']),
+    ('text', c['fg']), ('button', c['bgRaised']), ('buttonText', c['fg']),
+    ('brightText', c['fg']), ('highlight', mix(c['accentDeep'], c['accent'], 0.45)),
+    ('highlightedText', c['fg']), ('link', c['accent']), ('linkVisited', c['accentAlt']),
+    ('placeholderText', c['fgMuted'])
+  ]
+  def makeGroup(values):
+    parts = []
+    for name, value in values:
+      parts.append(qtColorString(value))
+      parts.append(qtColorString(value))
+    return ', '.join(parts)
+  inactive = makeGroup(active)
+  disabled = [
+    ('window', c['bg']), ('windowText', mix(c['fgMuted'], c['bg'], 0.35)), ('base', c['bgAlt']),
+    ('alternateBase', c['bgRaised']), ('toolTipBase', c['bgRaised']), ('toolTipText', mix(c['fgMuted'], c['bg'], 0.35)),
+    ('text', mix(c['fgMuted'], c['bg'], 0.35)), ('button', c['bgRaised']), ('buttonText', mix(c['fgMuted'], c['bg'], 0.35)),
+    ('brightText', mix(c['fgMuted'], c['bg'], 0.35)), ('highlight', mix(c['accentDeep'], c['accent'], 0.20)),
+    ('highlightedText', mix(c['fgMuted'], c['bg'], 0.35)), ('link', c['accent']), ('linkVisited', c['accentAlt']),
+    ('placeholderText', mix(c['fgMuted'], c['bg'], 0.45))
+  ]
+  activeStr = makeGroup(active)
+  inactiveStr = makeGroup(active)
+  disabledStr = makeGroup(disabled)
+  return f'''[Appearance]
+color_scheme_path=
+custom_palette=true
+icon_theme=sand
+standard_dialogs=default
+style=kvantum
+
+[Fonts]
+fixed="Sarasa Mono J Nerd Font,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"
+general="Sans Serif,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"
+
+[Interface]
+activate_item_on_single_click=1
+buttonbox_layout=0
+cursor_flash_time=1000
+dialog_buttons_have_icons=1
+double_click_interval=400
+gui_effects=@Invalid()
+keyboard_scheme=2
+menus_have_icons=true
+show_shortcuts_in_context_menus=true
+stylesheets=@Invalid()
+toolbutton_style=4
+underline_shortcut=1
+wheel_scroll_lines=3
+
+[PaletteEditor]
+geometry=@ByteArray(\\x1\\xd9\\xd0\\xcb\\0\\x3\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\x2\\x82\\0\\0\\x1\\xa4\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\x2\\x82\\0\\0\\x1\\xa4\\0\\0\\0\\0\\0\\0\\0\\0\\a\\x80\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\x2\\x82\\0\\0\\x1\\xa4)
+
+[SettingsWindow]
+geometry=@ByteArray()
+
+[ColorScheme]
+active_colors={activeStr}
+inactive_colors={inactiveStr}
+disabled_colors={disabledStr}
+'''
+
+def kvantumKvconfig():
+  return '''[%General]
+theme=Sand
+'''
+
+def fontconfigXml():
+  return '''<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <alias>
+    <family>monospace</family>
+    <prefer>
+      <family>Sarasa Mono J Nerd Font</family>
+    </prefer>
+  </alias>
+  <alias>
+    <family>ui-monospace</family>
+    <prefer>
+      <family>Sarasa Mono J Nerd Font</family>
+    </prefer>
+  </alias>
+  <alias>
+    <family>sans-serif</family>
+    <prefer>
+      <family>Noto Sans</family>
+      <family>Sarasa Gothic J</family>
+    </prefer>
+  </alias>
+  <alias>
+    <family>serif</family>
+    <prefer>
+      <family>Noto Serif</family>
+    </prefer>
+  </alias>
+  <match target="pattern">
+    <test name="family" qual="any">
+      <string>system-ui</string>
+    </test>
+    <edit name="family" mode="assign" binding="strong">
+      <string>sans-serif</string>
+    </edit>
+  </match>
+</fontconfig>
+'''
+
+def paletteLua(p):
+  c = p['resolved']
+  r = p['roleColors']
+  lines = ['local palette = {', '  colors = {']
+  for k in ['canvas','surface','indigo','mauve','petal','orchid','lilac','lavender','purple','grape','charcoal','magenta','mint','sky','butter','primary','secondary','deep','vivid']:
+    lines.append(f"    {k} = '{c[k]}',")
+  lines.append('  },')
+  lines.append('  roles = {')
+  for k, v in r.items():
+    lines.append(f"    {k} = '{v}',")
+  lines.append('  },')
+  lines.append(f"  radius = {p.get('radius', 12)},")
+  lines.append('  seedHue = ' + str(p.get('seedHue', 286)) + ',')
+  lines.append('}')
+  lines.append('return palette')
+  return '\n'.join(lines) + '\n'
+
+def luaHex(hexColor):
+  h = hexColor.lstrip('#')
+  if len(h) == 6:
+    return '0xff' + h.lower()
+  if len(h) == 8:
+    return '0x' + h.lower()
+  return '0xff000000'
+
+def charawcPaletteLua(p):
+  r = p['roleColors']
+  return f'''local palette = {{
+  focused = {luaHex(r['accent'])},
+  unfocused = {luaHex(r['border'])},
+  background = {luaHex(r['bg'])},
+  surface = {luaHex(r['bgAlt'])},
+  raised = {luaHex(r['bgRaised'])},
+  foreground = {luaHex(r['fg'])},
+  muted = {luaHex(r['fgMuted'])},
+  accent = {luaHex(r['accent'])},
+  accentAlt = {luaHex(r['accentAlt'])},
+  danger = {luaHex(r['danger'])},
+  success = {luaHex(r['success'])},
+  warning = {luaHex(r['warning'])},
+  info = {luaHex(r['info'])},
+  radius = {p.get('radius', 12)},
+}}
+return palette
+'''
+
+def generate(palettePath, home, outDir=None):
+  p = loadPalette(palettePath)
+  home = Path(home)
+  cfg = home / '.config'
+  local = home / '.local/share'
+  themeRoot = outDir or Path.cwd() / 'generated-theme'
+  themeRoot = Path(themeRoot)
+
+  writeFile(themeRoot / 'palette.lua', paletteLua(p))
+  writeFile(themeRoot / 'charawc-palette.lua', charawcPaletteLua(p))
+  writeFile(themeRoot / 'gtk-3.0/settings.ini', gtkSettings())
+  writeFile(themeRoot / 'gtk-3.0/gtk.css', gtkCss(p))
+  writeFile(themeRoot / 'gtk-4.0/settings.ini', gtkSettings())
+  writeFile(themeRoot / 'gtk-4.0/gtk.css', gtk4Css(p))
+  writeFile(themeRoot / 'Kvantum/Sand/Sand.kvconfig', kvantumConfig(p))
+  writeFile(themeRoot / 'Kvantum/Sand/Sand.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>\n')
+  writeFile(themeRoot / 'Kvantum/kvantum.kvconfig', kvantumKvconfig())
+  writeFile(themeRoot / 'qt5ct/qt5ct.conf', qtConf(p))
+  writeFile(themeRoot / 'qt6ct/qt6ct.conf', qtConf(p))
+  writeFile(themeRoot / 'fontconfig/fonts.conf', fontconfigXml())
+  return p
+
+def install(palettePath, home):
+  p = generate(palettePath, home)
+  home = Path(home)
+  cfg = home / '.config'
+  local = home / '.local/share'
+  src = Path.cwd() / 'generated-theme'
+  mappings = [
+    (src / 'gtk-3.0/settings.ini', cfg / 'gtk-3.0/settings.ini'),
+    (src / 'gtk-3.0/gtk.css', cfg / 'gtk-3.0/gtk.css'),
+    (src / 'gtk-4.0/settings.ini', cfg / 'gtk-4.0/settings.ini'),
+    (src / 'gtk-4.0/gtk.css', cfg / 'gtk-4.0/gtk.css'),
+    (src / 'Kvantum/Sand/Sand.kvconfig', cfg / 'Kvantum/Sand/Sand.kvconfig'),
+    (src / 'Kvantum/Sand/Sand.svg', cfg / 'Kvantum/Sand/Sand.svg'),
+    (src / 'Kvantum/kvantum.kvconfig', cfg / 'Kvantum/kvantum.kvconfig'),
+    (src / 'qt5ct/qt5ct.conf', cfg / 'qt5ct/qt5ct.conf'),
+    (src / 'qt6ct/qt6ct.conf', cfg / 'qt6ct/qt6ct.conf'),
+    (src / 'fontconfig/fonts.conf', cfg / 'fontconfig/fonts.conf'),
+    (src / 'palette.lua', cfg / 'charawc/palette.lua'),
+    (src / 'charawc-palette.lua', cfg / 'charawc/theme-palette.lua'),
+  ]
+  for s, d in mappings:
+    ensure(d)
+    d.write_text(s.read_text())
+    print(f'installed {d}')
+  print('done')
+
+def main():
+  parser = argparse.ArgumentParser()
+  parser.add_argument('--palette', default='palette.json')
+  parser.add_argument('--home', default=os.path.expanduser('~'))
+  parser.add_argument('--out', default='generated-theme')
+  parser.add_argument('--install', action='store_true')
+  args = parser.parse_args()
+  if args.install:
+    install(args.palette, args.home)
+  else:
+    generate(args.palette, args.home, args.out)
+
+if __name__ == '__main__':
+  main()

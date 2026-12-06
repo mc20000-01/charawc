@@ -1,0 +1,96 @@
+@define-color sand_bg #000000;
+@define-color sand_bg_alt #0c0c0e;
+@define-color sand_bg_raised #141418;
+@define-color sand_fg #efe7f2;
+@define-color sand_fg_muted #be97c6;
+@define-color sand_accent #dfb7eb;
+@define-color sand_accent_alt #cc8ec8;
+@define-color sand_border #2a2633;
+@define-color sand_danger #c22887;
+@define-color sand_success #bcefd5;
+@define-color sand_warning #efdfbc;
+
+* {
+  border-radius: 12px;
+  outline-color: #dfb7eb;
+}
+
+window, .background {
+  background-color: @sand_bg;
+  color: @sand_fg;
+}
+
+button {
+  background-image: none;
+  background-color: @sand_bg_raised;
+  color: @sand_fg;
+  border: 1px solid @sand_border;
+  border-radius: 12px;
+  padding: 4px 10px;
+}
+
+button:hover {
+  background-color: #39313e;
+  border-color: #dfb7eb;
+}
+
+button:checked, button.suggested-action {
+  background-color: #7e5988;
+  color: @sand_fg;
+  border-color: @sand_accent;
+}
+
+entry, textview, .view {
+  background-color: @sand_bg_alt;
+  color: @sand_fg;
+  border: 1px solid @sand_border;
+  border-radius: 12px;
+}
+
+entry:focus, textview:focus {
+  border-color: @sand_accent;
+  box-shadow: 0 0 0 1px @sand_accent;
+}
+
+headerbar, .titlebar {
+  background-image: none;
+  background-color: @sand_bg_alt;
+  color: @sand_fg;
+  border-bottom: 1px solid @sand_border;
+}
+
+popover, menu, .menu, .context-menu {
+  background-color: @sand_bg_raised;
+  color: @sand_fg;
+  border: 1px solid @sand_border;
+  border-radius: 12px;
+}
+
+tooltip {
+  background-color: @sand_bg_raised;
+  color: @sand_fg;
+  border: 1px solid @sand_border;
+  border-radius: 12px;
+}
+
+selection, *:selected {
+  background-color: #8c6897;
+  color: @sand_fg;
+}
+
+scrollbar slider {
+  background-color: #574a61;
+  border-radius: 12px;
+  min-width: 6px;
+  min-height: 6px;
+}
+
+check, radio {
+  background-color: @sand_bg_alt;
+  border: 1px solid @sand_border;
+}
+
+check:checked, radio:checked {
+  background-color: @sand_accent;
+  color: @sand_bg;
+}
