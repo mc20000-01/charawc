@@ -612,6 +612,12 @@ backs up any file it replaces as `.bak`:
 python3 genTheme.py --install
 ```
 
+The icon theme is `sand`, installed to `~/.local/share/icons/sand`. It
+inherits `breeze-dark` and overrides common actions, apps, devices, mimetypes,
+places and status icons with Lucide outlines at stroke 1.75, drawn in the
+palette foreground. The vendored Lucide subset and its ISC licence live in
+`assets/lucide/`.
+
 The same values are available to this file without copying hex codes:
 
 ```lua

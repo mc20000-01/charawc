@@ -2,18 +2,149 @@
 import json
 import math
 import os
+import re
 import argparse
 import shutil
 import subprocess
 from pathlib import Path
 
-ICON_THEME = 'breeze-dark'
+ICON_THEME = 'sand'
+ICON_BASE_THEME = 'breeze-dark'
 CURSOR_THEME = 'Adwaita'
 CURSOR_SIZE = 24
 UI_FONT = 'Adwaita Sans'
 MONO_FONT = 'Sarasa Mono J Nerd Font'
 FONT_SIZE = 10
 GTK_THEME = 'Adwaita-dark'
+LUCIDE_STROKE = 1.75
+LUCIDE_DIR = Path(__file__).resolve().parent / 'assets' / 'lucide'
+
+ICON_CONTEXTS = {
+  'actions': 'Actions',
+  'apps': 'Applications',
+  'devices': 'Devices',
+  'mimetypes': 'MimeTypes',
+  'places': 'Places',
+  'status': 'Status',
+}
+
+ICON_MAP = {
+  'actions': {
+    'edit-copy': 'copy',
+    'edit-cut': 'scissors',
+    'edit-paste': 'clipboard',
+    'edit-delete': 'trash-2',
+    'edit-find': 'search',
+    'edit-find-replace': 'search',
+    'edit-undo': 'undo-2',
+    'edit-redo': 'redo-2',
+    'document-new': 'file-plus',
+    'document-open': 'folder-open',
+    'document-save': 'save',
+    'document-save-as': 'save',
+    'document-print': 'printer',
+    'view-refresh': 'refresh-cw',
+    'view-fullscreen': 'maximize-2',
+    'view-restore': 'minimize-2',
+    'window-close': 'x',
+    'window-minimize': 'minus',
+    'window-maximize': 'maximize-2',
+    'window-restore': 'minimize-2',
+    'list-add': 'plus',
+    'list-remove': 'minus',
+    'go-previous': 'chevron-left',
+    'go-next': 'chevron-right',
+    'go-up': 'chevron-up',
+    'go-down': 'chevron-down',
+    'go-first': 'skip-back',
+    'go-last': 'skip-forward',
+    'zoom-in': 'zoom-in',
+    'zoom-out': 'zoom-out',
+    'open-menu': 'menu',
+    'view-more': 'ellipsis',
+    'view-more-horizontal': 'ellipsis',
+    'view-more-vertical': 'ellipsis-vertical',
+    'sidebar-show': 'panel-left',
+    'media-playback-start': 'play',
+    'media-playback-pause': 'pause',
+    'media-playback-stop': 'square',
+    'media-record': 'circle',
+    'media-skip-backward': 'skip-back',
+    'media-skip-forward': 'skip-forward',
+    'media-seek-backward': 'rewind',
+    'media-seek-forward': 'fast-forward',
+  },
+  'apps': {
+    'utilities-terminal': 'terminal',
+    'accessories-text-editor': 'file-pen',
+    'web-browser': 'globe',
+    'internet-web-browser': 'globe',
+    'system-file-manager': 'folder',
+    'preferences-system': 'settings',
+    'applications-system': 'settings',
+    'media-player': 'play',
+    'audio-player': 'music',
+  },
+  'devices': {
+    'computer': 'monitor',
+    'drive-harddisk': 'hard-drive',
+    'audio-card': 'speaker',
+    'input-keyboard': 'keyboard',
+    'input-mouse': 'mouse',
+    'camera-photo': 'camera',
+    'camera-video': 'video',
+    'phone': 'smartphone',
+    'printer': 'printer',
+    'usb': 'usb',
+  },
+  'mimetypes': {
+    'text-x-generic': 'file-text',
+    'text-plain': 'file-text',
+    'application-pdf': 'file-text',
+    'image-x-generic': 'image',
+    'video-x-generic': 'film',
+    'audio-x-generic': 'music',
+    'application-x-archive': 'archive',
+    'package-x-generic': 'package',
+    'application-x-executable': 'file-code',
+    'text-x-script': 'file-code',
+    'text-html': 'file-code',
+    'application-json': 'file-json',
+  },
+  'places': {
+    'folder': 'folder',
+    'folder-open': 'folder-open',
+    'folder-drag-accept': 'folder-open',
+    'user-home': 'house',
+    'user-trash': 'trash-2',
+    'user-trash-full': 'trash-2',
+    'user-bookmarks': 'bookmark',
+    'user-desktop': 'monitor',
+    'network-server': 'server',
+    'network-workgroup': 'network',
+  },
+  'status': {
+    'dialog-information': 'info',
+    'dialog-warning': 'triangle-alert',
+    'dialog-error': 'circle-alert',
+    'dialog-question': 'circle-help',
+    'dialog-password': 'lock',
+    'emblem-important': 'circle-alert',
+    'emblem-ok': 'circle-check',
+    'emblem-readonly': 'lock',
+    'audio-volume-high': 'volume-2',
+    'audio-volume-medium': 'volume-1',
+    'audio-volume-muted': 'volume-x',
+    'network-wireless': 'wifi',
+    'network-wired': 'ethernet-port',
+    'battery-full': 'battery-full',
+    'battery-caution': 'battery-warning',
+    'bluetooth-active': 'bluetooth',
+    'notifications': 'bell',
+    'notifications-disabled': 'bell-off',
+    'microphone-sensitivity-high': 'mic',
+  },
+}
 
 def clamp(v, lo, hi):
   return lo if v < lo else hi if v > hi else v
@@ -781,6 +912,49 @@ def charawcPaletteLua(p):
 return palette
 '''
 
+def lucideSvg(name, color):
+  source = (LUCIDE_DIR / f'{name}.svg')
+  if not source.is_file():
+    raise SystemExit(f'icons: missing vendored asset {source}')
+  svg = source.read_text()
+  if 'stroke="currentColor"' not in svg:
+    raise SystemExit(f'icons: {source.name} has no currentColor stroke')
+  svg = svg.replace('stroke="currentColor"', f'stroke="{color}"', 1)
+  svg = svg.replace('stroke-width="2"', f'stroke-width="{LUCIDE_STROKE}"', 1)
+  return re.sub(r'\s*class="lucide[^"]*"', '', svg)
+
+def sandIndexTheme():
+  directories = [f'scalable/{category}' for category in ICON_CONTEXTS]
+  lines = [
+    '[Icon Theme]',
+    'Name=Sand',
+    'Comment=SandUI Lucide icons over Breeze Dark',
+    f'Inherits={ICON_BASE_THEME},hicolor',
+    '',
+    'Directories=' + ','.join(directories),
+    '',
+  ]
+  for category, context in ICON_CONTEXTS.items():
+    lines.append(f'[scalable/{category}]')
+    lines.append('Size=24')
+    lines.append('MinSize=16')
+    lines.append('MaxSize=256')
+    lines.append('Type=Scalable')
+    lines.append(f'Context={context}')
+    lines.append('')
+  return '\n'.join(lines)
+
+def generateIcons(p, themeRoot):
+  color = p['roleColors']['fg']
+  iconDir = Path(themeRoot) / 'icons' / ICON_THEME
+  if iconDir.exists():
+    shutil.rmtree(iconDir)
+  for category, icons in ICON_MAP.items():
+    for themeName, lucideName in icons.items():
+      writeFile(iconDir / 'scalable' / category / f'{themeName}.svg',
+                lucideSvg(lucideName, color))
+  writeFile(iconDir / 'index.theme', sandIndexTheme())
+
 def generate(palettePath, home, outDir=None):
   p = loadPalette(palettePath)
   home = Path(home)
@@ -801,6 +975,7 @@ def generate(palettePath, home, outDir=None):
   writeFile(themeRoot / 'qt5ct/qt5ct.conf', qtConf(p))
   writeFile(themeRoot / 'qt6ct/qt6ct.conf', qtConf(p))
   writeFile(themeRoot / 'fontconfig/fonts.conf', fontconfigXml())
+  generateIcons(p, themeRoot)
   return p
 
 def backupFile(path):
@@ -857,6 +1032,37 @@ def applyFlatpak():
   else:
     print('flatpak: override failed')
 
+def updateIconCache(directory):
+  for tool in ('gtk-update-icon-cache', 'gtk4-update-icon-cache'):
+    if not shutil.which(tool):
+      continue
+    result = subprocess.run(
+      [tool, '-f', '-t', '--quiet', str(directory)],
+      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode == 0:
+      print(f'icons: {tool} cached {directory}')
+    else:
+      print(f'icons: {tool} failed for {directory}')
+
+def installTree(src, dest):
+  src = Path(src)
+  dest = Path(dest)
+  if not src.is_dir():
+    raise SystemExit(f'icons: {src} is missing; run genTheme.py before installing')
+  if dest.exists():
+    shutil.rmtree(dest)
+  shutil.copytree(src, dest)
+  print(f'installed {dest}')
+  updateIconCache(dest)
+
+def checkIconBase():
+  roots = [Path.home() / '.local/share/icons', Path('/usr/share/icons')]
+  for root in roots:
+    if (root / ICON_BASE_THEME / 'index.theme').is_file():
+      print(f'icons: base theme {ICON_BASE_THEME} found')
+      return
+  print(f'icons: {ICON_BASE_THEME} is not installed; sand falls back to hicolor')
+
 def checkPortal():
   if shutil.which('xdg-desktop-portal-gtk') or Path('/usr/lib/xdg-desktop-portal-gtk').exists():
     print('portals: xdg-desktop-portal-gtk found')
@@ -891,9 +1097,11 @@ def install(palettePath, home, outDir='generated-theme'):
     temporary.write_text(s.read_text())
     os.replace(temporary, d)
     print(f'installed {d}')
+  installTree(src / 'icons' / ICON_THEME, local / 'icons' / ICON_THEME)
   if Path(home).expanduser().resolve() == Path.home().resolve():
     applyGsettings()
     applyFlatpak()
+  checkIconBase()
   checkPortal()
   print('done')
 
