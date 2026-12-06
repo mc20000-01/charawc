@@ -292,6 +292,7 @@ default_bindings(struct config *cfg)
 	    !default_binding(cfg, "mod+Tab", cmd_overview, 0, NULL) ||
 	    !default_binding(cfg, "mod+shift+Tab", cmd_focus_prev, 0, NULL) ||
 	    !default_binding(cfg, "mod+shift+r", cmd_reload, 0, NULL) ||
+	    !default_binding(cfg, "mod+ctrl+r", cmd_restart, 0, NULL) ||
 	    !default_binding(cfg, "mod+shift+e", cmd_quit, 0, NULL) ||
 	    !default_binding(cfg, "mod+t", cmd_tile, 0, NULL) ||
 	    !default_binding(cfg, "mod+space", cmd_tile_layout_next, 0, NULL) ||
@@ -1557,6 +1558,20 @@ chara_config_start(struct config *cfg)
 }
 
 void
+chara_config_skip_start(struct config *cfg)
+{
+	struct wl_list *lists[] = { &cfg->exec_once, &cfg->exec };
+
+	for (size_t i = 0; i < sizeof(lists) / sizeof(*lists); ++i) {
+		struct startup_command *c, *tmp;
+		wl_list_for_each_safe(c, tmp, lists[i], link) {
+			wl_list_remove(&c->link);
+			chara_startup_command_free(c);
+		}
+	}
+}
+
+void
 chara_startup_command_free(struct startup_command *c)
 {
 	chara_argv_free(c->argv);
@@ -1661,6 +1676,7 @@ static const char config_example[] =
 	"		{ key = \"mod+period\", action = \"tile_master_count\", args = { -1 } },\n"
 	"\n"
 	"		{ key = \"mod+shift+r\", action = \"reload\" }, -- re-read this file\n"
+	"		{ key = \"mod+ctrl+r\", action = \"restart\" }, -- re-exec charaWC\n"
 	"		{ key = \"mod+shift+e\", action = \"quit\" },   -- log out\n"
 	"	},\n"
 	"}\n";

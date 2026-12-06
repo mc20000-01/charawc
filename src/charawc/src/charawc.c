@@ -1,10 +1,14 @@
 #include <errno.h>
+#include <fcntl.h>
 #include <getopt.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include <X11/Xcursor/Xcursor.h>
@@ -21,6 +25,16 @@ static bool reload_queued;
 static bool started;
 static bool wallpaper_queued;
 static struct wl_event_source *reload_source;
+static struct wl_event_source *restart_source;
+static bool restart_queued;
+/* The running process's argv[0], and the listening socket inherited by a
+ * restart. Both survive exec; the display object itself does not. */
+static const char *argv0;
+static int socket_fd = -1;
+static char socket_name[108];
+/* A duplicate of swc-launch's socket. libswc closes its own copy on exec;
+ * this one is cleared of FD_CLOEXEC when the restart happens. */
+static int launch_fd = -1;
 static struct wl_event_source *screen_reconcile_source;
 static void reconcile(void);
 static void translate_into(int32_t *, int32_t *, uint32_t, uint32_t,
@@ -28,6 +42,179 @@ static void translate_into(int32_t *, int32_t *, uint32_t, uint32_t,
 static pid_t bar_pid;
 static bool bar_restarting;
 static struct wl_event_source *bar_respawn_timer;
+
+/* ---------------------------------------------------------- socket path */
+
+#define CHARA_RESTART_FD "CHARAWC_RESTART_FD"
+#define CHARA_RESTART_SOCKET "CHARAWC_RESTART_SOCKET"
+#define CHARA_RESTART_STATE "CHARAWC_RESTART_STATE"
+#define CHARA_RESTARTED "CHARAWC_RESTARTED"
+
+/* Where the old process leaves the list of startup commands that must not be
+ * started a second time. */
+static const char *
+restart_state_path(void)
+{
+	static char path[PATH_MAX];
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+
+	if (runtime && *runtime == '/')
+		snprintf(path, sizeof(path), "%s/charawc-restart-%d.state", runtime,
+		         (int)getpid());
+	else
+		snprintf(path, sizeof(path), "/tmp/charawc-restart-%d.state",
+		         (int)getpid());
+	return path;
+}
+
+/* ------------------------------------------------------- wayland socket */
+
+static void
+clear_cloexec(int fd)
+{
+	int flags = fcntl(fd, F_GETFD);
+	if (flags >= 0)
+		fcntl(fd, F_SETFD, flags & ~FD_CLOEXEC);
+}
+
+/*
+ * Bind and listen on one name. The socket is ours, not libwayland's, so that
+ * a restart can hand its number to the next process instead of letting the
+ * display close it on the way out.
+ */
+static int
+bind_socket(const char *name)
+{
+	struct sockaddr_un address = { .sun_family = AF_UNIX };
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+	int fd;
+
+	int length;
+	if (*name == '/')
+		length = snprintf(address.sun_path, sizeof(address.sun_path), "%s", name);
+	else if (runtime && *runtime == '/')
+		length = snprintf(address.sun_path, sizeof(address.sun_path), "%s/%s",
+		                  runtime, name);
+	else
+		return -1;
+	if (length < 0 || (size_t)length >= sizeof(address.sun_path))
+		return -1;
+
+	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0)
+		return -1;
+	mode_t saved = umask(0177);
+	int bound = bind(fd, (struct sockaddr *)&address, sizeof(address));
+	umask(saved);
+	if (bound < 0) {
+		int saved_errno = errno;
+		close(fd);
+		errno = saved_errno;
+		return -1;
+	}
+	if (listen(fd, 128) < 0) {
+		int saved_errno = errno;
+		close(fd);
+		errno = saved_errno;
+		return -1;
+	}
+	chmod(address.sun_path, 0600);
+	return fd;
+}
+
+static void
+unlink_socket(const char *name)
+{
+	char path[PATH_MAX];
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+
+	if (*name == '/') {
+		unlink(name);
+		return;
+	}
+	if (runtime && *runtime == '/' &&
+	    snprintf(path, sizeof(path), "%s/%s", runtime, name) < (int)sizeof(path))
+		unlink(path);
+}
+
+static void
+add_socket(void)
+{
+	const char *fd_text = getenv(CHARA_RESTART_FD);
+	const char *name = getenv(CHARA_RESTART_SOCKET);
+	int fd = -1;
+
+	/* A restart inherits the listened-on socket, so the path never closes and
+	 * a client that retries cannot race a new bind. */
+	if (fd_text && name) {
+		char *end;
+		long number;
+
+		errno = 0;
+		number = strtol(fd_text, &end, 10);
+		bool valid = !errno && end != fd_text && !*end && number >= 0 &&
+		             number <= INT_MAX && *name && strlen(name) < sizeof(socket_name);
+
+		if (valid && wl_display_add_socket_fd(wm.dpy, (int)number) == 0) {
+			fd = (int)number;
+			snprintf(socket_name, sizeof(socket_name), "%s", name);
+		} else if (valid) {
+			/* The inherited descriptor is unusable, so its path is stale.
+			 * Rebind the same name: WAYLAND_DISPLAY still points at it. */
+			unlink_socket(name);
+			fd = bind_socket(name);
+			if (fd >= 0 && wl_display_add_socket_fd(wm.dpy, fd) < 0) {
+				close(fd);
+				unlink_socket(name);
+				fd = -1;
+			}
+			if (fd >= 0)
+				snprintf(socket_name, sizeof(socket_name), "%s", name);
+			else
+				_wrn("restart: couldn't reuse the Wayland socket; starting a new one");
+		} else {
+			_wrn("restart: couldn't reuse the Wayland socket; starting a new one");
+		}
+		unsetenv(CHARA_RESTART_FD);
+		unsetenv(CHARA_RESTART_SOCKET);
+	}
+
+	if (fd < 0) {
+		for (int i = 0; i < 10; ++i) {
+			snprintf(socket_name, sizeof(socket_name), "wayland-%d", i);
+			fd = bind_socket(socket_name);
+			if (fd >= 0 || errno != EADDRINUSE)
+				break;
+		}
+		if (fd < 0)
+			_err(1, "couldn't add a Wayland socket: %s", strerror(errno));
+		if (wl_display_add_socket_fd(wm.dpy, fd) < 0) {
+			close(fd);
+			_err(1, "couldn't add a Wayland socket: %s", strerror(errno));
+		}
+	}
+	socket_fd = fd;
+	setenv("WAYLAND_DISPLAY", socket_name, 1);
+	_inf("WAYLAND_DISPLAY=%s", socket_name);
+}
+
+/* Keep launch's socket across exec: libswc sets FD_CLOEXEC on the one it
+ * uses, and a second descriptor of the same socket is not affected. */
+static void
+capture_launch_socket(void)
+{
+	const char *text = getenv("SWC_LAUNCH_SOCKET");
+	char *end;
+	long number;
+
+	if (!text)
+		return;
+	errno = 0;
+	number = strtol(text, &end, 10);
+	if (errno || end == text || *end || number < 0 || number > INT_MAX)
+		return;
+	launch_fd = fcntl((int)number, F_DUPFD_CLOEXEC, 3);
+}
 
 /* ---------------------------------------------------------- socket path */
 
@@ -720,6 +907,89 @@ chara_request_reload(void)
 	wl_event_source_timer_update(reload_source, 1);
 }
 
+void
+chara_request_restart(void)
+{
+	if (restart_queued || !restart_source)
+		return;
+	restart_queued = true;
+	/* Long enough for charactl to read the reply before exec closes the
+	 * control socket. */
+	wl_event_source_timer_update(restart_source, 50);
+}
+
+/*
+ * Re-exec in place. The display and libswc state cannot be carried across
+ * exec, so clients are disconnected; the listening socket and swc-launch's
+ * session do survive. Clients that implement Wayland compositor handoff
+ * (Qt with QT_WAYLAND_RECONNECT=1, for example) reconnect and recreate their
+ * windows without losing their process state.
+ */
+static int
+restart_now(void *data)
+{
+	char text[32];
+	char *args[4];
+	int n = 0;
+
+	(void)data;
+	restart_queued = false;
+	if (!argv0 || socket_fd < 0 || launch_fd < 0) {
+		_wrn("restart: this session was not started by swc-launch");
+		return 0;
+	}
+
+	/* Check first: a typo must not be the reason the session goes away. */
+	struct config next;
+	if (!chara_config_init(&next)) {
+		_wrn("restart: out of memory");
+		return 0;
+	}
+	if (!chara_config_load(&next, config_path)) {
+		_wrn("restart: keeping the running configuration");
+		chara_config_finish(&next);
+		return 0;
+	}
+	chara_config_finish(&next);
+
+	const char *state = restart_state_path();
+	if (!chara_startup_save(state)) {
+		_wrn("restart: couldn't record the running startup commands");
+		return 0;
+	}
+	setenv(CHARA_RESTART_STATE, state, 1);
+
+	chara_overview_cancel();
+	if (bar_pid > 0)
+		signal_bar(SIGTERM);
+	/* Xwayland owns its display lock and socket; let it release them before
+	 * the new process claims a display number. */
+	swc_xwayland_finalize();
+	wl_display_flush_clients(wm.dpy);
+	wl_display_destroy_clients(wm.dpy);
+
+	clear_cloexec(socket_fd);
+	clear_cloexec(launch_fd);
+	snprintf(text, sizeof(text), "%d", socket_fd);
+	setenv(CHARA_RESTART_FD, text, 1);
+	snprintf(text, sizeof(text), "%d", launch_fd);
+	setenv("SWC_LAUNCH_SOCKET", text, 1);
+	setenv(CHARA_RESTART_SOCKET, socket_name, 1);
+	setenv(CHARA_RESTARTED, "1", 1);
+
+	args[n++] = (char *)argv0;
+	if (config_path) {
+		args[n++] = (char *)"-c";
+		args[n++] = config_path;
+	}
+	args[n] = NULL;
+	execvp(args[0], args);
+	unlink(state);
+	fprintf(stderr, "restart: couldn't execute %s: %s\n", args[0],
+	        strerror(errno));
+	_exit(1);
+}
+
 /* ----------------------------------------------------------------- life */
 
 void
@@ -749,6 +1019,8 @@ cleanup(void)
 	chara_ipc_finish();
 	if (reload_source)
 		wl_event_source_remove(reload_source);
+	if (restart_source)
+		wl_event_source_remove(restart_source);
 	if (screen_reconcile_source)
 		wl_event_source_remove(screen_reconcile_source);
 }
@@ -765,14 +1037,15 @@ setup(void)
 		_err(1, "couldn't create a Wayland display");
 	wm.loop = wl_display_get_event_loop(wm.dpy);
 
+	capture_launch_socket();
 	if (!swc_initialize(wm.dpy, wm.loop, &manager))
 		_err(1, "couldn't initialize neuswc");
+	/* swc-launch sends ACTIVATE when the VT is acquired, which happened
+	 * before the exec; the inherited session is still active. */
+	if (getenv(CHARA_RESTARTED))
+		swc_activate();
 
-	const char *socket = wl_display_add_socket_auto(wm.dpy);
-	if (!socket)
-		_err(1, "couldn't add a Wayland socket");
-	setenv("WAYLAND_DISPLAY", socket, 1);
-	_inf("WAYLAND_DISPLAY=%s", socket);
+	add_socket();
 
 	/* Degraded, not broken: key bindings dispatch without the socket. */
 	if (!chara_ipc_init(wm.loop))
@@ -783,6 +1056,7 @@ setup(void)
 	chara_tiling_init(wm.loop);
 
 	reload_source = wl_event_loop_add_timer(wm.loop, reload_now, NULL);
+	restart_source = wl_event_loop_add_timer(wm.loop, restart_now, NULL);
 	wl_event_loop_add_signal(wm.loop, SIGINT, on_signal, NULL);
 	wl_event_loop_add_signal(wm.loop, SIGTERM, on_signal, NULL);
 	signal(SIGPIPE, SIG_IGN);
@@ -809,6 +1083,7 @@ main(int argc, char **argv)
 	bool check_only = false, write_only = false;
 	int option;
 
+	argv0 = argv[0];
 	while ((option = getopt_long(argc, argv, "c:ChW", long_options, NULL)) != -1) {
 		switch (option) {
 		case 'c':
@@ -890,6 +1165,9 @@ main(int argc, char **argv)
 	/* Before setup(): swc_initialize forks Xwayland, and it can only
 	 * inherit what is already in the environment. */
 	chara_config_apply_env(&config, NULL);
+	/* Qt clients only reconnect after a compositor restart when this is set.
+	 * A value already in the environment, including "0", is left alone. */
+	setenv("QT_WAYLAND_RECONNECT", "1", 0);
 	export_cursor_theme();
 	setup();
 	if (!chara_config_bindings(&config))
@@ -899,6 +1177,17 @@ main(int argc, char **argv)
 	apply_wallpaper();
 	started = true;
 	update_bar(config.bar.enabled, false);
+	/* Services and applications from the previous process may still be
+	 * running. Skip those, and start the ones that exited on disconnect. */
+	const char *state = getenv(CHARA_RESTART_STATE);
+	if (getenv(CHARA_RESTARTED)) {
+		bool restored = state && *state &&
+		    chara_startup_restore(&config, state);
+		unsetenv(CHARA_RESTARTED);
+		unsetenv(CHARA_RESTART_STATE);
+		if (!restored)
+			chara_config_skip_start(&config);
+	}
 	chara_config_start(&config);
 
 	wl_display_run(wm.dpy);

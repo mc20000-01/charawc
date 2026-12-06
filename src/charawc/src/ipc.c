@@ -76,6 +76,7 @@ const struct command commands[cmd_last] = {
 	[cmd_list_windows]     = { "list_windows", cmd_list_windows, 0, false, "" },
 	[cmd_list_monitors]    = { "list_monitors", cmd_list_monitors, 0, false, "" },
 	[cmd_reload]           = { "reload", cmd_reload, 0, false, "" },
+	[cmd_restart]          = { "restart", cmd_restart, 0, false, "" },
 	[cmd_quit]             = { "quit", cmd_quit, 0, false, "" },
 };
 
@@ -533,6 +534,9 @@ chara_ipc_dispatch(const struct command *cmd, int argc, char **argv)
 	}
 	case cmd_reload:
 		chara_request_reload();
+		return ok("");
+	case cmd_restart:
+		chara_request_restart();
 		return ok("");
 	case cmd_quit:
 		chara_stop();

@@ -58,6 +58,40 @@ case $TTY_DEV in
 esac
 
 echo "==> restarting charawc on $TTY_PATH"
+# The socket handover keeps the VT and the swc-launch session. Clients that
+# support compositor handoff reconnect; the rest are started again from
+# exec_once. Fall back to killing only when this shell cannot reach the
+# control socket, or the running binary predates the restart command.
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+	if [ ! -x "$ROOT/src/charawc/charactl" ]; then
+		echo "update.sh: charactl is missing; not killing the running session" >&2
+		exit 1
+	fi
+	if ! LD_LIBRARY_PATH="$ROOT/prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+	     "$ROOT/src/charawc/charawc" -C; then
+		echo "update.sh: the configuration is invalid; the running session was left alone" >&2
+		exit 1
+	fi
+	restart_status=0
+	restart_output=$("$ROOT/src/charawc/charactl" restart 2>&1) ||
+		restart_status=$?
+	if [ "$restart_status" -eq 0 ]; then
+		echo "charaWC re-execed in place; handoff-capable clients keep their windows"
+		exit 0
+	fi
+	case $restart_output in
+	*"unknown command: restart"*)
+		# A session started before this update has no restart command yet.
+		echo "==> this charaWC predates in-place restart; restarting the old way"
+		;;
+	*)
+		echo "update.sh: couldn't ask charaWC to restart; the session was left running" >&2
+		[ -n "$restart_output" ] && echo "  $restart_output" >&2
+		exit 1
+		;;
+	esac
+fi
+
 kill "$PID"
 # give swc-launch a moment to release the VT/DRM master before we grab it again
 sleep 1

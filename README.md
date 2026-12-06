@@ -9,6 +9,8 @@ A small Wayland compositor for Linux, built on
   per workspace, with gaps and fences you can drag. Floating stays a keystroke
   away for the windows that want it.
 - One Lua configuration file, reloaded in place with Super+Shift+R.
+  An updated binary can be re-execed with `charactl restart` (or
+  Super+Ctrl+R) without ending the swc-launch session.
 - `charactl`, a control client that drives the running session from the shell.
 - `charabar`, a status bar configured through the same configuration file.
 - Monitors can be plugged in and out while running, and listed, turned on or

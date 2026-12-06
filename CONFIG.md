@@ -82,6 +82,25 @@ Reload it with `charactl reload` or the `reload` action. A configuration that
 fails to parse is reported and the running one is kept, so a bad edit cannot
 take the session down; fix the file and reload again.
 
+### Restarting after an update
+
+`charactl restart` (or `mod+ctrl+r`) re-executes charaWC in place. The VT,
+DRM master and Wayland socket stay alive, so the session does not log out and
+the new binary is loaded on the same VT.
+
+The Wayland protocol state cannot survive an exec. Clients are disconnected,
+and only clients that implement compositor handoff reconnect on their own;
+Qt programs do this when `QT_WAYLAND_RECONNECT=1` is set, which charaWC sets
+by default when the variable is absent. Other toolkits and X11 clients exit;
+charaWC records which `exec_once` commands were still running and starts the
+ones that exited again, so applications come back without being duplicated.
+Window placement follows the clients and rules again rather than the exact
+positions from before the restart. Use `charactl reload` for configuration
+changes that do not need a new binary.
+
+A configuration that does not parse stops the restart before any client is
+disconnected.
+
 At startup there is no running configuration to fall back on, so:
 
 | On startup | charaWC does |
@@ -500,7 +519,7 @@ Leaving `bindings` out entirely gives a default set: `mod+Return` a terminal,
 `mod+q` close, `mod+f` maximize, `mod+shift+f` fullscreen, `mod+m`/`mod+n`
 minimize and restore, `mod+c` centre, `mod+h`/`mod+j`/`mod+k`/`mod+l`
 focus left/down/up/right, `mod+1`..`mod+9`
-workspaces, `mod+shift+r` reload, `mod+shift+e` quit.
+workspaces, `mod+shift+r` reload, `mod+ctrl+r` restart, `mod+shift+e` quit.
 
 ## Mouse
 
@@ -849,6 +868,7 @@ with it.
 | Command | Effect |
 | --- | --- |
 | `reload` | Re-read `config.lua` |
+| `restart` | Re-exec charaWC in place and load an updated binary |
 | `quit` | End the session |
 
 ---

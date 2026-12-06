@@ -111,6 +111,8 @@ void chara_config_move(struct config *dst, struct config *src);
 bool chara_config_write_example(const char *path);
 bool chara_config_bindings(struct config *);
 void chara_config_start(struct config *);
+/* A restart leaves startup services running; do not start them twice. */
+void chara_config_skip_start(struct config *);
 char *chara_config_path(const char *filename);
 
 /* overview.c: transient, output-only window selection. */
@@ -138,6 +140,9 @@ pid_t chara_spawn_process(char *const *, bool stop_on_exit);
 /* startup.c */
 void chara_startup_command_free(struct startup_command *);
 bool chara_startup_init(struct wl_event_loop *);
+bool chara_startup_save(const char *path);
+bool chara_startup_restore(struct config *, const char *path);
+void chara_startup_reap(void);
 void chara_startup_finish(void);
 void chara_startup_run(struct config *);
 void chara_child_exited(pid_t);
@@ -217,6 +222,7 @@ struct client *chara_first_on(struct screen *);
 void chara_action_run(const struct action *);
 void chara_stop(void);
 void chara_request_reload(void);
+void chara_request_restart(void);
 void chara_minimize(struct client *);
 void chara_restore(struct client *);
 void chara_bring_up(struct client *); /* restore it or show its workspace */

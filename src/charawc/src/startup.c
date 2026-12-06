@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -116,6 +117,152 @@ reap_children(int signal_number, void *data)
 	return 0;
 }
 
+static uint64_t
+fingerprint(const struct startup_command *c)
+{
+	uint64_t hash = UINT64_C(0xcbf29ce484222325);
+
+	for (char **arg = c->argv; arg && *arg; ++arg) {
+		for (const unsigned char *p = (const unsigned char *)*arg; *p; ++p) {
+			hash ^= *p;
+			hash *= UINT64_C(0x100000001b3);
+		}
+		hash ^= 0xff;
+		hash *= UINT64_C(0x100000001b3);
+	}
+	return hash;
+}
+
+static bool
+write_all(int fd, const char *data, size_t length)
+{
+	while (length > 0) {
+		ssize_t n = write(fd, data, length);
+		if (n <= 0) {
+			if (n < 0 && errno == EINTR)
+				continue;
+			return false;
+		}
+		data += n;
+		length -= (size_t)n;
+	}
+	return true;
+}
+
+/* Which startup commands were still alive at the restart. Without this the
+ * new process cannot tell a client that reconnected from one that exited. */
+bool
+chara_startup_save(const char *path)
+{
+	unlink(path);
+	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+	              0600);
+	bool ok = true;
+
+	if (fd < 0)
+		return false;
+	struct process *p;
+	wl_list_for_each(p, &processes, link) {
+		char line[96];
+		int n = snprintf(line, sizeof(line), "%ld %016" PRIx64 "\n",
+		                 (long)p->pid, fingerprint(p->command));
+		if (n < 0 || (size_t)n >= sizeof(line) ||
+		    !write_all(fd, line, (size_t)n)) {
+			ok = false;
+			break;
+		}
+	}
+	if (close(fd) < 0)
+		ok = false;
+	if (!ok)
+		unlink(path);
+	return ok;
+}
+
+#define RESTART_RECORDS 512
+
+bool
+chara_startup_restore(struct config *cfg, const char *path)
+{
+	struct saved {
+		pid_t pid;
+		uint64_t hash;
+		bool used;
+	} saved[RESTART_RECORDS];
+	size_t count = 0;
+	char buffer[32768];
+	ssize_t length;
+	int fd;
+
+	fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0)
+		return false;
+	do
+		length = read(fd, buffer, sizeof(buffer) - 1);
+	while (length < 0 && errno == EINTR);
+	close(fd);
+	unlink(path);
+	if (length < 0 || length == (ssize_t)sizeof(buffer) - 1)
+		return false;
+	buffer[length] = '\0';
+
+	char *line = buffer;
+	while (*line && count < RESTART_RECORDS) {
+		char *end = strchr(line, '\n');
+		long pid;
+		unsigned long long hash;
+		if (!end)
+			break;
+		*end = '\0';
+		if (sscanf(line, "%ld %llx", &pid, &hash) == 2 && pid > 0) {
+			saved[count].pid = (pid_t)pid;
+			saved[count].hash = (uint64_t)hash;
+			saved[count].used = false;
+			++count;
+		}
+		line = end + 1;
+	}
+
+	/* A client that does not support handoff exits on disconnect, while one
+	 * that does stays alive and reconnects. Reap while waiting so a dead
+	 * child is not mistaken for a survivor because it is still a zombie. */
+	for (int i = 0; count && i < 20; ++i) {
+		struct timespec pause = { .tv_nsec = 20000000 };
+		nanosleep(&pause, NULL);
+		chara_startup_reap();
+	}
+
+	struct startup_command *c, *tmp;
+	wl_list_for_each_safe(c, tmp, &cfg->exec_once, link) {
+		uint64_t hash = fingerprint(c);
+		for (size_t i = 0; i < count; ++i) {
+			if (saved[i].used || saved[i].hash != hash)
+				continue;
+			if (kill(saved[i].pid, 0) == 0 || errno == EPERM) {
+				struct process *p = calloc(1, sizeof(*p));
+				if (!p)
+					break;
+				saved[i].used = true;
+				wl_list_remove(&c->link);
+				p->command = c;
+				p->pid = saved[i].pid;
+				/* Adopt it again so stop_on_exit and input-method
+				 * authorization still apply to the surviving process. */
+				wl_list_insert(processes.prev, &p->link);
+				break;
+			}
+		}
+	}
+
+	/* A restart is not a reload, so one-shot exec commands must not run
+	 * again. */
+	wl_list_for_each_safe(c, tmp, &cfg->exec, link) {
+		wl_list_remove(&c->link);
+		chara_startup_command_free(c);
+	}
+	return true;
+}
+
 static bool
 socket_ready(const char *path)
 {
@@ -190,6 +337,13 @@ chara_startup_init(struct wl_event_loop *loop)
 	/* Account for children that exited before SIGCHLD was registered. */
 	reap_children(0, NULL);
 	return true;
+}
+
+void
+chara_startup_reap(void)
+{
+	if (initialized)
+		reap_children(0, NULL);
 }
 
 bool

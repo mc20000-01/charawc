@@ -47,7 +47,7 @@ enum cmd {
 	cmd_get_screen_geometry, cmd_get_cursor_position,
 	cmd_list_windows, cmd_list_monitors,
 	/* session */
-	cmd_reload, cmd_quit,
+	cmd_reload, cmd_restart, cmd_quit,
 	cmd_last
 };
 
