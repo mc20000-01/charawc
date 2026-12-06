@@ -380,7 +380,7 @@ appearance = {
 
 ```lua
 appearance = {
-    cursor = { theme = "Adwaita", size = 24 },
+    cursor = { theme = "sand", size = 24 },
     wallpaper = {
         path = "~/pictures/wall.png",   -- PNG, up to 8192x8192
         mode = "fill",                  -- fill, fit or center
@@ -591,7 +591,7 @@ again on reload; a variable removed from the table is unset.
 env = {
     QT_QPA_PLATFORMTHEME = "qt6ct",
     QT_STYLE_OVERRIDE = "kvantum",
-    XCURSOR_THEME = "Adwaita",
+    XCURSOR_THEME = "sand",
     XCURSOR_SIZE = "24",
 },
 ```
@@ -617,6 +617,12 @@ inherits `breeze-dark` and overrides common actions, apps, devices, mimetypes,
 places and status icons with Lucide outlines at stroke 1.75, drawn in the
 palette foreground. The vendored Lucide subset and its ISC licence live in
 `assets/lucide/`.
+
+The same directory carries the `sand` cursor theme. `genTheme.py` draws 18
+Xcursor shapes (arrow, text, hand, resize, zoom, copy, alias and so on) from
+the palette foreground and background, renders them at 24 to 96 px with
+`rsvg-convert`, and writes the Xcursor files itself. 62 standard cursor names
+are symlinked to those shapes.
 
 The same values are available to this file without copying hex codes:
 

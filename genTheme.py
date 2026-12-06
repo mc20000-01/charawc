@@ -3,6 +3,9 @@ import json
 import math
 import os
 import re
+import struct
+import tempfile
+import zlib
 import argparse
 import shutil
 import subprocess
@@ -10,8 +13,74 @@ from pathlib import Path
 
 ICON_THEME = 'sand'
 ICON_BASE_THEME = 'breeze-dark'
-CURSOR_THEME = 'Adwaita'
+CURSOR_THEME = 'sand'
 CURSOR_SIZE = 24
+CURSOR_SIZES = (24, 32, 48, 64, 96)
+
+CURSOR_ALIASES = {
+  'default': 'left_ptr',
+  'arrow': 'left_ptr',
+  'top_left_arrow': 'left_ptr',
+  'fleur': 'move',
+  'cross': 'crosshair',
+  'pointer': 'hand2',
+  'top_side': 'ns-resize',
+  'n-resize': 'ns-resize',
+  'bottom_side': 'ns-resize',
+  's-resize': 'ns-resize',
+  'question_arrow': 'help',
+  'whats_this': 'help',
+  'progress': 'left_ptr_watch',
+  'half-busy': 'left_ptr_watch',
+  'wait': 'watch',
+  'cell': 'crosshair',
+  'plus': 'crosshair',
+  'xterm': 'text',
+  'ibeam': 'text',
+  'vertical-text': 'text',
+  'dnd-link': 'alias',
+  'link': 'alias',
+  'dnd-copy': 'copy',
+  'dnd-move': 'move',
+  'dnd-ask': 'copy',
+  'no-drop': 'not-allowed',
+  'dnd-no-drop': 'not-allowed',
+  'forbidden': 'not-allowed',
+  'crossed_circle': 'not-allowed',
+  'grab': 'hand2',
+  'openhand': 'hand2',
+  'hand1': 'hand2',
+  'grabbing': 'hand2',
+  'closedhand': 'hand2',
+  'e-resize': 'ew-resize',
+  'right_side': 'ew-resize',
+  'sb_h_double_arrow': 'ew-resize',
+  'w-resize': 'ew-resize',
+  'left_side': 'ew-resize',
+  'h_double_arrow': 'ew-resize',
+  'col-resize': 'ew-resize',
+  'split_h': 'ew-resize',
+  'ne-resize': 'nesw-resize',
+  'top_right_corner': 'nesw-resize',
+  'sw-resize': 'nesw-resize',
+  'bottom_left_corner': 'nesw-resize',
+  'fd_double_arrow': 'nesw-resize',
+  'size_bdiag': 'nesw-resize',
+  'nw-resize': 'nwse-resize',
+  'top_left_corner': 'nwse-resize',
+  'se-resize': 'nwse-resize',
+  'bottom_right_corner': 'nwse-resize',
+  'bd_double_arrow': 'nwse-resize',
+  'size_fdiag': 'nwse-resize',
+  'sb_v_double_arrow': 'ns-resize',
+  'v_double_arrow': 'ns-resize',
+  'row-resize': 'ns-resize',
+  'split_v': 'ns-resize',
+  'all-scroll': 'move',
+  'all-resize': 'move',
+  'zoom_in': 'zoom-in',
+  'zoom_out': 'zoom-out',
+}
 UI_FONT = 'Adwaita Sans'
 MONO_FONT = 'Sarasa Mono J Nerd Font'
 FONT_SIZE = 10
@@ -955,6 +1024,268 @@ def generateIcons(p, themeRoot):
                 lucideSvg(lucideName, color))
   writeFile(iconDir / 'index.theme', sandIndexTheme())
 
+def cursorStroke(path, c, width=1.6, outline=3.4):
+  return (f'<path d="{path}" fill="none" stroke="{c["bg"]}" stroke-width="{outline}" '
+          'stroke-linecap="round" stroke-linejoin="round"/>'
+          f'<path d="{path}" fill="none" stroke="{c["fg"]}" stroke-width="{width}" '
+          'stroke-linecap="round" stroke-linejoin="round"/>')
+
+def cursorArrow(c):
+  return (f'<path d="M3.5 2 L3.5 18.6 L7.9 14.4 L10.5 20.9 L13.8 19.5 '
+          f'L11.2 13.3 L17.8 12.9 Z" fill="{c["fg"]}" stroke="{c["bg"]}" '
+          'stroke-width="1.1" stroke-linejoin="round"/>')
+
+def cursorSpinner(c):
+  radius = 2.8
+  return (f'<circle cx="18.5" cy="18.5" r="3.6" fill="{c["bg"]}" '
+          f'stroke="{c["bg"]}" stroke-width="1"/>'
+          f'<path d="M18.5 {18.5 - radius} A{radius} {radius} 0 1 1 {18.5 - radius} 18.5" '
+          f'fill="none" stroke="{c["accent"]}" stroke-width="1.8" stroke-linecap="round"/>')
+
+def cursorWatch(c):
+  hand = 'M12 7.2 V12 L15.3 14'
+  return (f'<circle cx="12" cy="12" r="8.2" fill="none" stroke="{c["bg"]}" stroke-width="3.4"/>'
+          f'<circle cx="12" cy="12" r="8.2" fill="none" stroke="{c["fg"]}" stroke-width="1.6"/>'
+          f'<path d="{hand}" fill="none" stroke="{c["bg"]}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>'
+          f'<path d="{hand}" fill="none" stroke="{c["accent"]}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'
+          f'<path d="M12 2.8 V4.4 M12 19.6 V21.2 M2.8 12 H4.4 M19.6 12 H21.2" stroke="{c["fg"]}" stroke-width="1.4" stroke-linecap="round"/>')
+
+def cursorText(c):
+  return cursorStroke('M7.5 4.5 H16.5 M12 4.5 V19.5 M7.5 19.5 H16.5', c, 1.5, 3.2)
+
+def cursorHand(c):
+  path = ('M10.2 3.4 a1.7 1.7 0 0 1 3.4 0 V10.6 h0.4 V4.8 '
+          'a1.7 1.7 0 0 1 3.4 0 V11 h0.4 V6.6 a1.7 1.7 0 0 1 3.4 0 V15 '
+          'c0 4.1-2.9 6.8-6.9 6.8 h-1.5 c-2.1 0-3.8-1-4.8-3 L4.6 14.9 '
+          'a1.7 1.7 0 0 1 2.9-1.8 L10.2 16.2 Z')
+  return (f'<path d="{path}" fill="{c["fg"]}" stroke="{c["bg"]}" '
+          'stroke-width="1.1" stroke-linejoin="round"/>')
+
+def cursorCrosshair(c):
+  return cursorStroke('M12 3 V8.4 M12 15.6 V21 M3 12 H8.4 M15.6 12 H21', c, 1.6, 3.2)
+
+def cursorHelp(c):
+  return (f'<circle cx="12" cy="12" r="8.2" fill="none" stroke="{c["bg"]}" stroke-width="3.4"/>'
+          f'<circle cx="12" cy="12" r="8.2" fill="none" stroke="{c["fg"]}" stroke-width="1.6"/>'
+          f'<path d="M9.7 9.8 a2.4 2.4 0 1 1 3.4 2.2 c-.7 0.3-1.1 0.9-1.1 1.7" '
+          f'fill="none" stroke="{c["fg"]}" stroke-width="1.7" stroke-linecap="round"/>'
+          f'<circle cx="12" cy="16.6" r="0.9" fill="{c["fg"]}"/>')
+
+def cursorContextMenu(c):
+  rect = (f'<rect x="3" y="3" width="11" height="13" rx="2.2" fill="none" '
+          f'stroke="{c["bg"]}" stroke-width="3.2"/>'
+          f'<rect x="3" y="3" width="11" height="13" rx="2.2" fill="none" '
+          f'stroke="{c["fg"]}" stroke-width="1.5"/>')
+  lines = (f'<path d="M6 7 H11.5 M6 10 H11.5 M6 13 H9.8" fill="none" '
+           f'stroke="{c["fg"]}" stroke-width="1.4" stroke-linecap="round"/>')
+  return rect + lines
+
+def cursorMove(c):
+  body = cursorStroke('M12 3 V21 M3 12 H21', c, 1.6, 3.2)
+  tips = [
+    'M12 1.6 L8.7 5.9 H15.3 Z',
+    'M12 22.4 L8.7 18.1 H15.3 Z',
+    'M1.6 12 L5.9 8.7 V15.3 Z',
+    'M22.4 12 L18.1 8.7 V15.3 Z',
+  ]
+  for tip in tips:
+    body += (f'<path d="{tip}" fill="{c["fg"]}" stroke="{c["bg"]}" '
+             'stroke-width="1.1" stroke-linejoin="round"/>')
+  return body
+
+def cursorNotAllowed(c):
+  return (f'<circle cx="12" cy="12" r="8.2" fill="none" stroke="{c["bg"]}" stroke-width="3.4"/>'
+          f'<circle cx="12" cy="12" r="8.2" fill="none" stroke="{c["fg"]}" stroke-width="1.6"/>'
+          + cursorStroke('M6.2 17.8 L17.8 6.2', c, 1.6, 3.2))
+
+def cursorCopy(c):
+  return (f'<path d="M5 15 V6.5 a2 2 0 0 1 2-2 H15.5" fill="none" stroke="{c["bg"]}" stroke-width="3.2" stroke-linecap="round"/>'
+          f'<path d="M5 15 V6.5 a2 2 0 0 1 2-2 H15.5" fill="none" stroke="{c["fg"]}" stroke-width="1.5" stroke-linecap="round"/>'
+          f'<rect x="8.5" y="8.5" width="11" height="11" rx="2" fill="{c["bg"]}" stroke="{c["bg"]}" stroke-width="3"/>'
+          f'<rect x="8.5" y="8.5" width="11" height="11" rx="2" fill="{c["bg"]}" stroke="{c["fg"]}" stroke-width="1.5"/>')
+
+def cursorAlias(c):
+  return (cursorStroke('M9.5 14.5 L14.5 9.5', c, 1.6, 3.2)
+          + cursorStroke('M8.8 12.6 L6.9 14.5 a3.5 3.5 0 0 0 4.9 4.9 L13.5 17.7', c, 1.6, 3.2)
+          + cursorStroke('M15.2 11.4 L17.1 9.5 a3.5 3.5 0 0 0-4.9-4.9 L10.5 6.3', c, 1.6, 3.2))
+
+def cursorZoom(c, inward):
+  sign = 'M8.2 10.6 H13 M10.6 8.2 V13' if inward else 'M8.2 10.6 H13'
+  return (cursorStroke('M15.6 15.6 L20.6 20.6', c, 2.0, 4.0)
+          + f'<circle cx="10.6" cy="10.6" r="5.8" fill="none" stroke="{c["bg"]}" stroke-width="3.4"/>'
+          + f'<circle cx="10.6" cy="10.6" r="5.8" fill="none" stroke="{c["fg"]}" stroke-width="1.6"/>'
+          + f'<path d="{sign}" fill="none" stroke="{c["fg"]}" stroke-width="1.6" stroke-linecap="round"/>')
+
+def cursorResize(c, angle):
+  body = cursorStroke('M12 2.4 V21.6', c, 1.6, 3.4)
+  for tip in ('M12 1.6 L8.7 5.9 H15.3 Z', 'M12 22.4 L8.7 18.1 H15.3 Z'):
+    body += (f'<path d="{tip}" fill="{c["fg"]}" stroke="{c["bg"]}" '
+             'stroke-width="1.1" stroke-linejoin="round"/>')
+  return f'<g transform="rotate({angle} 12 12)">{body}</g>' if angle else body
+
+def cursorSvg(body):
+  return ('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" '
+          'viewBox="0 0 24 24" fill="none">' + body + '</svg>')
+
+CURSOR_DEFS = [
+  ('left_ptr', cursorArrow, 3.5, 2),
+  ('left_ptr_watch', lambda c: cursorArrow(c) + cursorSpinner(c), 3.5, 2),
+  ('watch', cursorWatch, 12, 12),
+  ('text', cursorText, 12, 12),
+  ('hand2', cursorHand, 11.9, 2),
+  ('crosshair', cursorCrosshair, 12, 12),
+  ('help', cursorHelp, 12, 12),
+  ('context-menu', cursorContextMenu, 4, 4),
+  ('move', cursorMove, 12, 12),
+  ('not-allowed', cursorNotAllowed, 12, 12),
+  ('copy', cursorCopy, 4.5, 4.5),
+  ('alias', cursorAlias, 12, 12),
+  ('zoom-in', lambda c: cursorZoom(c, True), 10.6, 10.6),
+  ('zoom-out', lambda c: cursorZoom(c, False), 10.6, 10.6),
+  ('ns-resize', lambda c: cursorResize(c, 0), 12, 12),
+  ('ew-resize', lambda c: cursorResize(c, 90), 12, 12),
+  ('nesw-resize', lambda c: cursorResize(c, 45), 12, 12),
+  ('nwse-resize', lambda c: cursorResize(c, 135), 12, 12),
+]
+
+def readPng(path):
+  data = Path(path).read_bytes()
+  if data[:8] != b'\x89PNG\r\n\x1a\n':
+    raise SystemExit(f'cursors: {path} is not a PNG')
+  pos = 8
+  idat = bytearray()
+  width = height = bitDepth = colorType = interlace = None
+  while pos + 8 <= len(data):
+    length = struct.unpack('>I', data[pos:pos + 4])[0]
+    kind = data[pos + 4:pos + 8]
+    chunk = data[pos + 8:pos + 8 + length]
+    pos += 12 + length
+    if kind == b'IHDR':
+      width, height, bitDepth, colorType, _, _, interlace = struct.unpack('>IIBBBBB', chunk)
+    elif kind == b'IDAT':
+      idat += chunk
+    elif kind == b'IEND':
+      break
+  if bitDepth != 8 or colorType not in (2, 6) or interlace != 0:
+    raise SystemExit(f'cursors: {path} must be 8-bit RGB or RGBA, non-interlaced')
+  bpp = 4 if colorType == 6 else 3
+  stride = width * bpp
+  raw = zlib.decompress(bytes(idat))
+  rows = []
+  previous = bytearray(stride)
+  offset = 0
+  for _ in range(height):
+    filterType = raw[offset]
+    offset += 1
+    line = bytearray(raw[offset:offset + stride])
+    offset += stride
+    if filterType == 1:
+      for i in range(bpp, stride):
+        line[i] = (line[i] + line[i - bpp]) & 255
+    elif filterType == 2:
+      for i in range(stride):
+        line[i] = (line[i] + previous[i]) & 255
+    elif filterType == 3:
+      for i in range(stride):
+        left = line[i - bpp] if i >= bpp else 0
+        line[i] = (line[i] + ((left + previous[i]) >> 1)) & 255
+    elif filterType == 4:
+      for i in range(stride):
+        a = line[i - bpp] if i >= bpp else 0
+        b = previous[i]
+        cc = previous[i - bpp] if i >= bpp else 0
+        p = a + b - cc
+        pa, pb, pc = abs(p - a), abs(p - b), abs(p - cc)
+        pred = a if pa <= pb and pa <= pc else (b if pb <= pc else cc)
+        line[i] = (line[i] + pred) & 255
+    elif filterType != 0:
+      raise SystemExit(f'cursors: unsupported PNG filter {filterType}')
+    rows.append(line)
+    previous = line
+  return width, height, bpp, rows
+
+def xcursorPixels(width, height, bpp, rows):
+  out = bytearray(width * height * 4)
+  index = 0
+  for y in range(height):
+    row = rows[y]
+    for x in range(width):
+      src = x * bpp
+      if bpp == 4:
+        r, g, b, a = row[src], row[src + 1], row[src + 2], row[src + 3]
+      else:
+        r, g, b, a = row[src], row[src + 1], row[src + 2], 255
+      if a == 0:
+        packed = 0
+      else:
+        packed = ((a << 24) | (((r * a + 127) // 255) << 16) |
+                  (((g * a + 127) // 255) << 8) | ((b * a + 127) // 255))
+      struct.pack_into('<I', out, index, packed)
+      index += 4
+  return bytes(out)
+
+def writeXcursor(path, images):
+  toc = bytearray()
+  chunks = bytearray()
+  position = 16 + 12 * len(images)
+  for nominal, width, height, xhot, yhot, pixels in images:
+    toc += struct.pack('<III', 0xFFFD0002, nominal, position)
+    chunk = struct.pack('<IIIIIIIII', 36, 0xFFFD0002, nominal, 1,
+                        width, height, xhot, yhot, 0) + pixels
+    chunks += chunk
+    position += len(chunk)
+  header = struct.pack('<4sIII', b'Xcur', 16, 0x00010000, len(images))
+  Path(path).write_bytes(header + bytes(toc) + bytes(chunks))
+
+def generateCursors(p, themeRoot):
+  if not shutil.which('rsvg-convert'):
+    raise SystemExit('cursors: rsvg-convert is required to render the cursor theme')
+  c = p['roleColors']
+  cursorDir = Path(themeRoot) / 'icons' / ICON_THEME / 'cursors'
+  if cursorDir.exists():
+    shutil.rmtree(cursorDir)
+  work = Path(tempfile.mkdtemp(prefix='sand-cursors-'))
+  try:
+    for name, build, hotX, hotY in CURSOR_DEFS:
+      svgPath = ensure(work / f'{name}.svg')
+      svgPath.write_text(cursorSvg(build(c)))
+      images = []
+      for size in CURSOR_SIZES:
+        pngPath = work / f'{name}-{size}.png'
+        result = subprocess.run(
+          ['rsvg-convert', '-w', str(size), '-h', str(size),
+           '-o', str(pngPath), str(svgPath)],
+          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if result.returncode != 0:
+          raise SystemExit(f'cursors: rsvg-convert failed for {name}: '
+                           + result.stderr.decode(errors='replace').strip())
+        width, height, bpp, rows = readPng(pngPath)
+        pixels = xcursorPixels(width, height, bpp, rows)
+        xhot = clamp(int(round(hotX * size / 24)), 0, width - 1)
+        yhot = clamp(int(round(hotY * size / 24)), 0, height - 1)
+        images.append((size, width, height, xhot, yhot, pixels))
+      target = ensure(cursorDir / name)
+      writeXcursor(target, images)
+      print(f'cursor {name}')
+  finally:
+    shutil.rmtree(work, ignore_errors=True)
+  print(f'cursors: {len(CURSOR_DEFS)} shapes in {cursorDir}')
+
+def installCursorAliases(cursorDir):
+  cursorDir = Path(cursorDir)
+  if not cursorDir.is_dir():
+    return
+  count = 0
+  for alias, target in CURSOR_ALIASES.items():
+    if alias == target:
+      continue
+    link = cursorDir / alias
+    if link.is_symlink() or link.exists():
+      link.unlink()
+    os.symlink(target, link)
+    count += 1
+  print(f'cursors: {count} aliases in {cursorDir}')
+
 def generate(palettePath, home, outDir=None):
   p = loadPalette(palettePath)
   home = Path(home)
@@ -976,6 +1307,7 @@ def generate(palettePath, home, outDir=None):
   writeFile(themeRoot / 'qt6ct/qt6ct.conf', qtConf(p))
   writeFile(themeRoot / 'fontconfig/fonts.conf', fontconfigXml())
   generateIcons(p, themeRoot)
+  generateCursors(p, themeRoot)
   return p
 
 def backupFile(path):
@@ -1098,6 +1430,7 @@ def install(palettePath, home, outDir='generated-theme'):
     os.replace(temporary, d)
     print(f'installed {d}')
   installTree(src / 'icons' / ICON_THEME, local / 'icons' / ICON_THEME)
+  installCursorAliases(local / 'icons' / ICON_THEME / 'cursors')
   if Path(home).expanduser().resolve() == Path.home().resolve():
     applyGsettings()
     applyFlatpak()

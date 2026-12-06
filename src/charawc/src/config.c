@@ -1580,7 +1580,7 @@ static const char config_example[] =
 	"	env = {\n"
 	"		QT_QPA_PLATFORMTHEME = \"qt6ct\",\n"
 	"		QT_STYLE_OVERRIDE = \"kvantum\",\n"
-	"		XCURSOR_THEME = \"Adwaita\",\n"
+	"		XCURSOR_THEME = \"sand\",\n"
 	"		XCURSOR_SIZE = \"24\",\n"
 	"	},\n"
 	"\n"
