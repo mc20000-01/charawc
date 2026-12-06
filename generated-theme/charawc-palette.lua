@@ -12,6 +12,12 @@ local palette = {
   success = 0xffbcefd5,
   warning = 0xffefdfbc,
   info = 0xffbcd5ef,
+  glass = {
+    titlebar = 0xd60c0c0e,
+    bar = 0xcc0c0c0e,
+    border = 0xb8dfb7eb,
+    highlight = 0x66dfb7eb,
+  },
   radius = 12,
 }
 return palette

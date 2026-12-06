@@ -3,6 +3,12 @@
   "seedHue": 286,
   "radius": 12,
   "dark": true,
+  "glass": {
+    "titlebarOpacity": 0.84,
+    "barOpacity": 0.8,
+    "borderOpacity": 0.72,
+    "highlightOpacity": 0.4
+  },
   "colors": {
     "canvas": "#000000",
     "surface": "#0c0c0e",

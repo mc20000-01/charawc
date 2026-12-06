@@ -340,6 +340,30 @@ colours.
 
 Turn a titlebar off for one application with `titlebar = false` in a rule.
 
+### Glass surfaces
+
+Titlebar backgrounds, border rings and the bar all take `#AARRGGBB` colours.
+Give the RGB part an alpha below `ff` and the surface becomes translucent: the
+compositor blends the tint over the wallpaper and whatever is behind the
+window. There is no blur pass, so the content behind stays sharp.
+
+```lua
+appearance = {
+    titlebar = {
+        focused = { background = "#d60c0c0e", foreground = "#efe7f2" },
+        unfocused = { background = "#d6000000", foreground = "#be97c6" },
+    },
+    rings = {
+        { width = 2, focused = "#b8dfb7eb", unfocused = "#b82a2633" },
+    },
+}
+bar = { background = "#cc0c0c0e" }
+```
+
+An opaque `#RRGGBB` colour is still the default and is cheaper: it replaces
+the pixels instead of blending them. The generated palette carries ready-made
+values at `palette.glass.titlebar`, `.bar`, `.border` and `.highlight`.
+
 ### Pinning
 
 The `pin` button keeps a window above the others, fullscreen ones included --
@@ -684,7 +708,7 @@ Available modules are `workspaces`, `window`, `taskbar`, `clock`, `cpu`,
 | `padding` | Space between the bar's edge and the first module |
 | `spacing` | Space between modules |
 | `font` | Pango font description, e.g. `"MonaspiceRn Nerd Font Regular 10"` |
-| `background`, `foreground` | Bar colours |
+| `background`, `foreground` | Bar colours; an `#AARRGGBB` background makes the bar glass |
 | `accent` | Used for the active workspace and similar highlights |
 | `muted` | Used for text that should recede, such as inactive entries |
 

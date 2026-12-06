@@ -37,6 +37,12 @@ local palette = {
     warning = '#efdfbc',
     info = '#bcd5ef',
   },
+  glass = {
+    titlebar = '#d60c0c0e',
+    bar = '#cc0c0c0e',
+    border = '#b8dfb7eb',
+    highlight = '#66dfb7eb',
+  },
   radius = 12,
   seedHue = 286,
 }

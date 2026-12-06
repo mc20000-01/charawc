@@ -257,6 +257,10 @@ def withAlpha(hexColor, alpha):
   r, g, b = hexToRgb(hexColor)
   return 'rgba(%d, %d, %d, %.3f)' % (r, g, b, alpha)
 
+def withAlphaHex(hexColor, alpha):
+  alpha = int(round(min(max(alpha, 0), 1) * 255))
+  return '#%02x%s' % (alpha, hexColor.lstrip('#')[-6:].lower())
+
 def requireHex(value, label):
   if not isinstance(value, str) or len(value) not in (7, 9) or value[0] != '#':
     raise SystemExit(f'palette: {label} must be #RRGGBB or #AARRGGBB')
@@ -288,6 +292,13 @@ def validatePalette(palette):
   for name, value in palette.get('roles', {}).items():
     if isinstance(value, str):
       requireHex(value, f'roles.{name}') if value.startswith('#') else None
+  glass = palette.get('glass', {})
+  if not isinstance(glass, dict):
+    raise SystemExit('palette: glass must be an object')
+  for name in ('titlebarOpacity', 'barOpacity', 'borderOpacity', 'highlightOpacity'):
+    value = glass.get(name)
+    if value is not None and (not isinstance(value, (int, float)) or not 0 <= value <= 1):
+      raise SystemExit(f'palette: glass.{name} must be from 0 to 1')
   return palette
 
 def loadPalette(path):
@@ -322,6 +333,13 @@ def loadPalette(path):
   roles.setdefault('success', colors['mint'])
   roles.setdefault('warning', colors['butter'])
   roles.setdefault('info', colors['sky'])
+  glassSpec = palette.get('glass', {})
+  palette['glass'] = {
+    'titlebar': withAlphaHex(roles['bgAlt'], glassSpec.get('titlebarOpacity', 0.84)),
+    'bar': withAlphaHex(roles['bgAlt'], glassSpec.get('barOpacity', 0.8)),
+    'border': withAlphaHex(roles['borderFocus'], glassSpec.get('borderOpacity', 0.72)),
+    'highlight': withAlphaHex(roles['accent'], glassSpec.get('highlightOpacity', 0.4)),
+  }
   palette['resolved'] = colors
   palette['roleColors'] = roles
   return palette
@@ -946,6 +964,10 @@ def paletteLua(p):
   for k, v in r.items():
     lines.append(f"    {k} = '{v}',")
   lines.append('  },')
+  lines.append('  glass = {')
+  for k, v in p['glass'].items():
+    lines.append(f"    {k} = '{v}',")
+  lines.append('  },')
   lines.append(f"  radius = {p.get('radius', 12)},")
   lines.append('  seedHue = ' + str(p.get('seedHue', 286)) + ',')
   lines.append('}')
@@ -976,6 +998,12 @@ def charawcPaletteLua(p):
   success = {luaHex(r['success'])},
   warning = {luaHex(r['warning'])},
   info = {luaHex(r['info'])},
+  glass = {{
+    titlebar = {luaHex(p['glass']['titlebar'])},
+    bar = {luaHex(p['glass']['bar'])},
+    border = {luaHex(p['glass']['border'])},
+    highlight = {luaHex(p['glass']['highlight'])},
+  }},
   radius = {p.get('radius', 12)},
 }}
 return palette

@@ -640,7 +640,7 @@ parse_titlebar(lua_State *L, struct config *cfg, int index)
 			FIELDS(L, t, path, "background", "foreground", "hover", "pressed");
 		}
 		struct titlebar_style *style = i ? &d->bar_unfocused : &d->bar_focused;
-		if (field(L, t, "background")) { style->background = color(L, -1, path) | 0xff000000; lua_pop(L, 1); }
+		if (field(L, t, "background")) { style->background = color(L, -1, path); lua_pop(L, 1); }
 		if (field(L, t, "foreground")) { style->foreground = color(L, -1, path) | 0xff000000; lua_pop(L, 1); }
 		if (!i && classic) {
 			if (field(L, t, "hover")) { d->bar_hover = color(L, -1, path) | 0xff000000; lua_pop(L, 1); }
@@ -1588,11 +1588,11 @@ static const char config_example[] =
 	"		wallpaper = { background = \"#000000\" },\n"
 	"		titlebar = {\n"
 	"			enabled = true, height = 28,\n"
-	"			focused = { background = \"#0c0c0e\", foreground = \"#efe7f2\" },\n"
-	"			unfocused = { background = \"#000000\", foreground = \"#be97c6\" },\n"
+	"			focused = { background = \"#d60c0c0e\", foreground = \"#efe7f2\" },\n"
+	"			unfocused = { background = \"#d6000000\", foreground = \"#be97c6\" },\n"
 	"		},\n"
 	"		rings = {\n"
-	"			{ width = 2, focused = \"#dfb7eb\", unfocused = \"#2a2633\" },\n"
+	"			{ width = 2, focused = \"#b8dfb7eb\", unfocused = \"#b82a2633\" },\n"
 	"		},\n"
 	"	},\n"
 	"\n"
@@ -1600,7 +1600,7 @@ static const char config_example[] =
 	"		enabled = true,\n"
 	"		position = \"top\",\n"
 	"		height = 30,\n"
-	"		background = \"#0c0c0e\",\n"
+	"		background = \"#cc0c0c0e\",\n"
 	"		foreground = \"#efe7f2\",\n"
 	"		accent = \"#dfb7eb\",\n"
 	"		muted = \"#be97c6\",\n"
