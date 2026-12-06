@@ -1,6 +1,9 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
+
+#include <sys/stat.h>
 
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
@@ -201,6 +204,93 @@ vscode_window(const struct session_window *w)
 	return strstr(w->title, "Visual Studio Code") != NULL;
 }
 
+static bool
+regular_file(const char *path)
+{
+	struct stat st;
+	return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static bool
+directory(const char *path)
+{
+	struct stat st;
+	return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/* A VSCode title is "file - workspace - Visual Studio Code", or just
+ * "workspace - ..." when a folder is open. The process working directory is
+ * where the user started code, so a file or workspace below it is a good
+ * reopening target. Return the most specific one that exists. */
+static bool
+vscode_target(pid_t pid, const char *title, char *out, size_t size)
+{
+	static const char suffix[] = " - Visual Studio Code";
+	char path[64], cwd[PATH_MAX];
+	ssize_t length;
+	const char *base = title, *end, *separator = NULL;
+
+	snprintf(path, sizeof(path), "/proc/%ld/cwd", (long)pid);
+	length = readlink(path, cwd, sizeof(cwd) - 1);
+	if (length <= 0)
+		return false;
+	cwd[length] = '\0';
+
+	/* A dirty buffer is marked with a leading dot. */
+	if (!strncmp(base, "\xe2\x97\x8f ", 4))
+		base += 4;
+	end = base + strlen(base);
+	if (end - base > (ssize_t)strlen(suffix) &&
+	    !strcmp(end - strlen(suffix), suffix))
+		end -= strlen(suffix);
+	for (const char *p = base; p + 3 <= end; ++p)
+		if (!strncmp(p, " - ", 3))
+			separator = p;
+
+	if (separator) {
+		int written = snprintf(out, size, "%s/%.*s", cwd,
+		                       (int)(separator - base), base);
+		if (written > 0 && (size_t)written < size && regular_file(out))
+			return true;
+	}
+
+	const char *workspace = separator ? separator + 3 : base;
+	size_t workspace_length = (size_t)(end - workspace);
+	if (workspace_length) {
+		int written = snprintf(out, size, "%s/%.*s", cwd,
+		                       (int)workspace_length, workspace);
+		if (written > 0 && (size_t)written < size && directory(out))
+			return true;
+	}
+
+	const char *slash = strrchr(cwd, '/');
+	const char *name = slash ? slash + 1 : cwd;
+	const char *home = getenv("HOME");
+	if (workspace_length == strlen(name) &&
+	    !strncmp(workspace, name, workspace_length) &&
+	    strcmp(cwd, "/") && (!home || strcmp(cwd, home))) {
+		snprintf(out, size, "%s", cwd);
+		return true;
+	}
+	return false;
+}
+
+static void
+append_argument(struct session_process *p, const char *argument)
+{
+	if (p->argc + 1 >= SESSION_ARGS)
+		return;
+	char **argv = realloc(p->argv, (p->argc + 2) * sizeof(*argv));
+	if (!argv)
+		return;
+	p->argv = argv;
+	p->argv[p->argc] = strdup(argument);
+	if (!p->argv[p->argc])
+		return;
+	++p->argc;
+	p->argv[p->argc] = NULL;
+}
+
 static unsigned long
 x11_cardinal(Display *dpy, Window window, const char *name)
 {
@@ -366,18 +456,14 @@ chara_session_save(const char *path)
 				if (read_cmdline(p->pid, &p->argv, &p->argc) &&
 				    !ignored_process(p->argv)) {
 					/* One launch per saved window, each asking for a
-					 * window of its own. */
-					if (vscode && p->argc + 1 < SESSION_ARGS) {
-						char **argv = realloc(p->argv,
-						                      (p->argc + 2) * sizeof(*argv));
-						if (argv) {
-							p->argv = argv;
-							p->argv[p->argc] = strdup("--new-window");
-							if (p->argv[p->argc]) {
-								++p->argc;
-								p->argv[p->argc] = NULL;
-							}
-						}
+					 * window of its own and reopening its file or
+					 * workspace when the title still points at one. */
+					if (vscode) {
+						char target[PATH_MAX];
+						append_argument(p, "--new-window");
+						if (vscode_target(out->pid, out->title,
+						                  target, sizeof(target)))
+							append_argument(p, target);
 					}
 					++saved_count;
 				} else {
