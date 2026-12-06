@@ -18,7 +18,8 @@ mkdir -p -- "$LOGDIR"
 CHARAWC=$ROOT/src/charawc/charawc
 # charaWC launches charabar by name, so the build tree goes on PATH.
 PATH=$ROOT/src/charawc:$ROOT/src/charabar:$PATH
-export PATH
+LD_LIBRARY_PATH=$ROOT/prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+export PATH LD_LIBRARY_PATH
 
 if [ ! -x "$CHARAWC" ]; then
 	echo "run.sh: $CHARAWC is missing; run ./build.sh first" >&2

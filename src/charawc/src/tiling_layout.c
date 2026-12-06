@@ -349,7 +349,7 @@ static void
 grid_rows_geometry(struct tile_item *items, unsigned n, unsigned rows,
                    int32_t extent, int32_t gap, int32_t *offset, int32_t *size)
 {
-	double w[TILE_MAX_WINDOWS];
+	double w[TILE_MAX_WINDOWS] = {0};
 
 	for (unsigned r = 0; r < rows; ++r) {
 		unsigned first, count;

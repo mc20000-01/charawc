@@ -45,7 +45,11 @@ meson_configure() {
 	# Keep libraries and pkg-config files in the paths used by the build,
 	# runtime linker and installer, including on multiarch distributions.
 	if [ -d build ]; then
-		meson setup --reconfigure build --prefix="$PREFIX" --libdir=lib --buildtype=release "$@"
+		if ! meson setup --reconfigure build --prefix="$PREFIX" --libdir=lib --buildtype=release "$@"; then
+			echo "warning: reconfigure failed (stale build dir?); rebuilding from scratch" >&2
+			rm -rf build
+			meson setup build --prefix="$PREFIX" --libdir=lib --buildtype=release "$@"
+		fi
 	else
 		meson setup build --prefix="$PREFIX" --libdir=lib --buildtype=release "$@"
 	fi
