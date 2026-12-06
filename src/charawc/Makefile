@@ -70,7 +70,8 @@ charactl: src/charactl.c Makefile .build-config
 
 # The unit tests link the real window manager sources against stubs, so they
 # run without a compositor, a session or a graphics card.
-TESTS = test/focus_test test/tiling_test test/overview_test test/config_lua_test
+TESTS = test/focus_test test/tiling_test test/overview_test \
+        test/config_lua_test test/session_test
 test: $(TESTS)
 	@for t in $(TESTS); do echo "== $$t"; $$t || exit 1; done
 
@@ -92,6 +93,13 @@ test/overview_test: test/overview_test.c src/overview_layout.c include/overview.
 test/config_lua_test: test/config_lua_test.c include/config_lua.h Makefile
 	$(CC) $(CFLAGS) -Iinclude $(shell $(PKG_CONFIG) --cflags $(LUA_PKG)) \
 	  $(LDFLAGS) -o $@ test/config_lua_test.c $(shell $(PKG_CONFIG) --libs $(LUA_PKG))
+
+# The snapshot writer, parser and relaunch live in session.c, so the harness
+# links the real file and stubs only the compositor calls around it.
+test/session_test: test/session_test.c src/session.c $(HDR) Makefile
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) \
+	  -Wl,-rpath,$(shell $(PKG_CONFIG) --variable=libdir swc) \
+	  -o $@ test/session_test.c src/session.c $(LDLIBS)
 
 clean:
 	rm -f charawc charactl .png-* .build-config .build-config.next $(TESTS)
