@@ -952,12 +952,14 @@ def fontconfigXml():
 def paletteLua(p):
   c = p['resolved']
   r = p['roleColors']
-  order = ['canvas','surface','indigo','mauve','petal','orchid','lilac',
-           'lavender','purple','grape','charcoal','magenta','mint','sky',
-           'butter','primary','secondary','deep','vivid']
-  names = order + [k for k in c if k not in order]
+  glass = {
+    'titlebar': '#d60c0c0e',
+    'bar': '#cc0c0c0e',
+    'border': '#b8' + r['accent'].lstrip('#'),
+    'highlight': '#66' + r['accent'].lstrip('#'),
+  }
   lines = ['local palette = {', '  colors = {']
-  for k in names:
+  for k in ['canvas','surface','indigo','mauve','petal','orchid','lilac','lavender','purple','grape','charcoal','magenta','mint','sky','butter','primary','secondary','deep','vivid']:
     lines.append(f"    {k} = '{c[k]}',")
   lines.append('  },')
   lines.append('  roles = {')
@@ -965,7 +967,7 @@ def paletteLua(p):
     lines.append(f"    {k} = '{v}',")
   lines.append('  },')
   lines.append('  glass = {')
-  for k, v in p['glass'].items():
+  for k, v in glass.items():
     lines.append(f"    {k} = '{v}',")
   lines.append('  },')
   lines.append(f"  radius = {p.get('radius', 12)},")
