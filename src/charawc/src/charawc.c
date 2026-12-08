@@ -883,6 +883,14 @@ reload_now(void *data)
 	if (!chara_config_load(&next, config_path)) {
 		_wrn("reload: keeping the running configuration");
 		{
+			const char *runtime = getenv("XDG_RUNTIME_DIR");
+			char path[256];
+			FILE *f;
+			snprintf(path, sizeof(path), "%s/charawc-config-error", runtime && *runtime ? runtime : "/tmp");
+			f = fopen(path, "we");
+			if (f) { fputs("Config reload failed\nKeeping running configuration. Check config.lua.\n", f); fclose(f); }
+		}
+		{
 			char *argv[] = { (char *)"notify-send", (char *)"-a", (char *)"charaWC", (char *)"Config reload failed", (char *)"Keeping the running configuration. Check config.lua.", NULL };
 			chara_spawn_process(argv, true);
 		}

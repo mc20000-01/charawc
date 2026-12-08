@@ -8,8 +8,6 @@
 # Rebase the local commits (including these theme/restart changes) onto the
 # fetched branch instead of resetting them away.
 
-paru
-
 set -eu
 
 ROOT=$(cd -- "$(dirname -- "$0")" && pwd -P)
