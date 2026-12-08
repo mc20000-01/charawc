@@ -405,7 +405,7 @@ static void renderOutput(struct output *output) {
     cairo_surface_t *measureSurface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, 900);
     cairo_t *mcr = cairo_create(measureSurface);
     layout = pango_cairo_create_layout(mcr);
-    font = pango_font_description_from_string("Sans 10");
+    font = pango_font_description_from_string("Sarasa Mono J Nerd Font 10");
     pango_layout_set_font_description(layout, font);
     if (app.centerOpen) {
       char header[128];

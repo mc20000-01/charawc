@@ -2803,9 +2803,9 @@ static bool update_notifications(void)
 	}
 	fclose(f);
 	if (unseen > 0)
-		snprintf(next, sizeof(next), "N %u!", unseen);
+		snprintf(next, sizeof(next), "󰂚 %u", unseen);
 	else
-		snprintf(next, sizeof(next), "N %u", visible);
+		snprintf(next, sizeof(next), "󰂛 %u", visible);
 done:
 	if (strcmp(next, app.notif_text) == 0)
 		return false;

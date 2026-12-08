@@ -11,7 +11,7 @@ decor_create(void)
 	if (!d)
 		return NULL;
 
-	d->fontname = strdup("Adwaita Sans:size=10");
+	d->fontname = strdup("Sarasa Mono J Nerd Font:size=10");
 	if (!d->fontname) {
 		free(d);
 		return NULL;
