@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <sys/wait.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include <wayland-client.h>
 
@@ -61,6 +62,7 @@ enum module_type {
 	MODULE_MEMORY,
 	MODULE_NETWORK,
 	MODULE_VOLUME,
+	MODULE_NOTIFICATIONS,
 };
 
 struct bar_config {
@@ -89,7 +91,7 @@ struct output;
 struct workspace;
 struct toplevel;
 
-enum hit_type { HIT_WORKSPACE, HIT_TOPLEVEL };
+enum hit_type { HIT_WORKSPACE, HIT_TOPLEVEL, HIT_NOTIFICATIONS };
 struct hit {
 	enum hit_type type;
 	int x1, x2;
@@ -216,7 +218,7 @@ struct app {
 	struct toplevel *toplevels;
 	struct bar_config config;
 	char clock_text[TEXT_SIZE], cpu_text[128], memory_text[128], network_text[128];
-	char volume_text[128];
+	char volume_text[128], notif_text[64];
 	bool volume_muted;
 	/* wpctl runs as a child whose pipe joins the main poll set; see
 	 * volume_start. -1 when no query is outstanding. */
@@ -371,6 +373,7 @@ static enum module_type module_from_name(const char *name, bool *valid)
 	static const enum module_type types[] = {
 		MODULE_WORKSPACES, MODULE_WINDOW, MODULE_TASKBAR, MODULE_CLOCK,
 		MODULE_CPU, MODULE_MEMORY, MODULE_NETWORK, MODULE_VOLUME,
+		MODULE_NOTIFICATIONS,
 	};
 	_Static_assert(sizeof(types) / sizeof(*types) == BAR_OPTION_COUNT(bar_module_names),
 	               "bar_module_names and module_from_name types must match");
@@ -1411,6 +1414,13 @@ static int render_module(enum module_type module, struct output *output,
 	case MODULE_VOLUME: return draw_text(output, cr, layout, app.volume_text, x,
 	                                     app.volume_muted ? app.config.muted : app.config.foreground,
 	                                     draw);
+	case MODULE_NOTIFICATIONS: {
+		const char *text = app.notif_text[0] ? app.notif_text : "N 0";
+		int width = draw_text(output, cr, layout, text, x, app.config.foreground, draw);
+		if (draw)
+			add_hit(output, HIT_NOTIFICATIONS, x, x + width, NULL);
+		return width;
+	}
 	}
 	return 0;
 }
@@ -2312,6 +2322,7 @@ static const struct zwlr_foreign_toplevel_manager_v1_listener toplevel_manager_l
 	.finished = toplevel_manager_finished,
 };
 
+static void notif_send(const char *msg);
 static void pointer_enter(void *data, struct wl_pointer *pointer,
 		uint32_t serial, struct wl_surface *surface, wl_fixed_t sx, wl_fixed_t sy)
 {
@@ -2350,6 +2361,10 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
 		     EXT_WORKSPACE_HANDLE_V1_WORKSPACE_CAPABILITIES_ACTIVATE)) {
 			ext_workspace_handle_v1_activate(hit->workspace->proxy);
 			ext_workspace_manager_v1_commit(app.workspace_manager);
+		} else if (hit->type == HIT_NOTIFICATIONS && button == BTN_LEFT) {
+			notif_send("toggle-center");
+		} else if (hit->type == HIT_NOTIFICATIONS && button == BTN_RIGHT) {
+			notif_send("dismiss-all");
 		} else if (hit->type == HIT_TOPLEVEL && hit->toplevel->proxy) {
 			if (button == BTN_LEFT) {
 				if (hit->toplevel->minimized)
@@ -2729,6 +2744,75 @@ static char *default_config_path(void)
 	return path;
 }
 
+
+static const char *notif_state_path(void)
+{
+	static char path[256];
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+
+	if (runtime && *runtime)
+		snprintf(path, sizeof(path), "%s/charanotif.state", runtime);
+	else
+		snprintf(path, sizeof(path), "/tmp/charanotif-%d.state", (int)getuid());
+	return path;
+}
+
+static const char *notif_socket_path(void)
+{
+	static char path[108];
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+
+	if (runtime && *runtime)
+		snprintf(path, sizeof(path), "%s/charanotif.sock", runtime);
+	else
+		snprintf(path, sizeof(path), "/tmp/charanotif-%d.sock", (int)getuid());
+	return path;
+}
+
+static void notif_send(const char *msg)
+{
+	int fd;
+	struct sockaddr_un addr = { .sun_family = AF_UNIX };
+	const char *path = notif_socket_path();
+
+	fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0)
+		return;
+	if (snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path) >= (int)sizeof(addr.sun_path)) {
+		close(fd);
+		return;
+	}
+	sendto(fd, msg, strlen(msg), MSG_NOSIGNAL, (struct sockaddr *)&addr, sizeof(addr));
+	close(fd);
+}
+
+static bool update_notifications(void)
+{
+	FILE *f = fopen(notif_state_path(), "re");
+	char line[256];
+	unsigned visible = 0, unseen = 0;
+	char next[64];
+
+	if (!f) {
+		snprintf(next, sizeof(next), "N 0");
+		goto done;
+	}
+	while (fgets(line, sizeof(line), f)) {
+		if (sscanf(line, "visible=%u", &visible) == 1) continue;
+		if (sscanf(line, "unseen=%u", &unseen) == 1) continue;
+	}
+	fclose(f);
+	if (unseen > 0)
+		snprintf(next, sizeof(next), "N %u!", unseen);
+	else
+		snprintf(next, sizeof(next), "N %u", visible);
+done:
+	if (strcmp(next, app.notif_text) == 0)
+		return false;
+	snprintf(app.notif_text, sizeof(app.notif_text), "%s", next);
+	return true;
+}
+
 int main(int argc, char **argv)
 {
 	const char *config_path = NULL, *settings = NULL;
@@ -2782,6 +2866,7 @@ int main(int argc, char **argv)
 	if (module_enabled(MODULE_MEMORY)) update_memory();
 	if (module_enabled(MODULE_NETWORK)) update_network();
 	if (module_enabled(MODULE_VOLUME)) volume_start();
+	if (module_enabled(MODULE_NOTIFICATIONS)) update_notifications();
 	for (struct output *output = app.outputs; output; output = output->next)
 		if (!output->closed && !create_bar(output)) {
 			fprintf(stderr, "charabar: couldn't create bar for %s\n", output->name);
@@ -2853,6 +2938,7 @@ int main(int argc, char **argv)
 			}
 		}
 		changed |= volume_changed;
+		if (module_enabled(MODULE_NOTIFICATIONS)) changed |= update_notifications();
 		if (changed) draw_all();
 	}
 	cleanup_app();

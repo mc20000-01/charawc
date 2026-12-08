@@ -43,6 +43,8 @@ static void translate_into(int32_t *, int32_t *, uint32_t, uint32_t,
 static pid_t bar_pid;
 static bool bar_restarting;
 static struct wl_event_source *bar_respawn_timer;
+static pid_t notif_pid;
+static struct wl_event_source *notif_respawn_timer;
 
 /* ---------------------------------------------------------- socket path */
 
@@ -456,6 +458,7 @@ signal_bar(int sig)
 }
 
 static void spawn_bar(void);
+static void spawn_notif(void);
 
 static int
 respawn_bar(void *data)
@@ -464,6 +467,16 @@ respawn_bar(void *data)
 	bar_respawn_timer = NULL;
 	if (config.bar.enabled && bar_pid <= 0)
 		spawn_bar();
+	return 0;
+}
+
+static int
+respawn_notif(void *data)
+{
+	(void)data;
+	notif_respawn_timer = NULL;
+	if (notif_pid <= 0)
+		spawn_notif();
 	return 0;
 }
 
@@ -481,6 +494,22 @@ spawn_bar(void)
 			bar_respawn_timer = wl_event_loop_add_timer(wm.loop, respawn_bar, NULL);
 		if (bar_respawn_timer)
 			wl_event_source_timer_update(bar_respawn_timer, 1000);
+	}
+}
+
+static void
+spawn_notif(void)
+{
+	if (notif_pid > 0)
+		return;
+	char *argv[] = { (char *)"charanotif", NULL };
+	notif_pid = chara_spawn_process(argv, true);
+	if (notif_pid < 0) {
+		notif_pid = 0;
+		if (wm.loop && !notif_respawn_timer)
+			notif_respawn_timer = wl_event_loop_add_timer(wm.loop, respawn_notif, NULL);
+		if (notif_respawn_timer)
+			wl_event_source_timer_update(notif_respawn_timer, 1000);
 	}
 }
 
@@ -504,23 +533,40 @@ update_bar(bool enabled, bool restart)
 		spawn_bar();
 }
 
+static void
+update_notif(void)
+{
+	if (notif_pid <= 0 && !notif_respawn_timer)
+		spawn_notif();
+}
+
 void
 chara_child_exited(pid_t pid)
 {
-	if (pid != bar_pid)
-		return;
-	bar_pid = 0;
-	if (bar_restarting) {
-		bar_restarting = false;
-		if (config.bar.enabled)
-			spawn_bar();
+	if (pid == bar_pid) {
+		bar_pid = 0;
+		if (bar_restarting) {
+			bar_restarting = false;
+			if (config.bar.enabled)
+				spawn_bar();
+			return;
+		}
+		if (config.bar.enabled && wm.loop) {
+			if (!bar_respawn_timer)
+				bar_respawn_timer = wl_event_loop_add_timer(wm.loop, respawn_bar, NULL);
+			if (bar_respawn_timer)
+				wl_event_source_timer_update(bar_respawn_timer, 1000);
+		}
 		return;
 	}
-	if (config.bar.enabled && wm.loop) {
-		if (!bar_respawn_timer)
-			bar_respawn_timer = wl_event_loop_add_timer(wm.loop, respawn_bar, NULL);
-		if (bar_respawn_timer)
-			wl_event_source_timer_update(bar_respawn_timer, 1000);
+	if (pid == notif_pid) {
+		notif_pid = 0;
+		if (wm.loop) {
+			if (!notif_respawn_timer)
+				notif_respawn_timer = wl_event_loop_add_timer(wm.loop, respawn_notif, NULL);
+			if (notif_respawn_timer)
+				wl_event_source_timer_update(notif_respawn_timer, 1000);
+		}
 	}
 }
 
@@ -836,6 +882,10 @@ reload_now(void *data)
 	}
 	if (!chara_config_load(&next, config_path)) {
 		_wrn("reload: keeping the running configuration");
+		{
+			char *argv[] = { (char *)"notify-send", (char *)"-a", (char *)"charaWC", (char *)"Config reload failed", (char *)"Keeping the running configuration. Check config.lua.", NULL };
+			chara_spawn_process(argv, true);
+		}
 		chara_config_finish(&next);
 		return 0;
 	}
@@ -1165,6 +1215,10 @@ main(int argc, char **argv)
 		 * to reload or log out. Start again from the built-in defaults. */
 		_wrn("%s: not applied; continuing with built-in defaults",
 		     config_path ? config_path : "configuration");
+		{
+			char *argv[] = { (char *)"notify-send", (char *)"-a", (char *)"charaWC", (char *)"Config load failed", (char *)"Continuing with built-in defaults. Check config.lua.", NULL };
+			chara_spawn_process(argv, true);
+		}
 		chara_config_finish(&config);
 		if (!chara_config_init(&config) || !chara_config_load(&config, NULL))
 			_err(1, "out of memory");
@@ -1199,6 +1253,7 @@ main(int argc, char **argv)
 	unsetenv(CHARAWC_RESTORE_LEGACY);
 	chara_session_apply_screens();
 	update_bar(config.bar.enabled, false);
+	update_notif();
 	/* Services and applications from the previous process may still be
 	 * running. Skip those, and start the ones that exited on disconnect. */
 	const char *state = getenv(CHARA_RESTART_STATE);
