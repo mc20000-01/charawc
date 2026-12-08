@@ -700,7 +700,7 @@ parse_appearance(lua_State *L, struct config *cfg, int index, const char *filena
 {
 	index = lua_absindex(L, index);
 	FIELDS(L, index, "appearance", "rings", "title", "titlebar", "cursor",
-	       "font", "wallpaper", "maximize", "opacity");
+	       "font", "wallpaper", "maximize", "opacity", "cornerRadius", "shadowSize", "shadowColor");
 
 	if (field(L, index, "maximize")) {
 		int t = lua_gettop(L);
@@ -717,6 +717,18 @@ parse_appearance(lua_State *L, struct config *cfg, int index, const char *filena
 	}
 	if (field(L, index, "opacity")) {
 		cfg->values.opacity = integer(L, -1, "appearance.opacity", 0, 100) / 100.0;
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "cornerRadius")) {
+		cfg->values.cornerRadius = integer(L, -1, "appearance.cornerRadius", 0, 32);
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "shadowSize")) {
+		cfg->values.shadowSize = integer(L, -1, "appearance.shadowSize", 0, 64);
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "shadowColor")) {
+		cfg->values.shadowColor = color(L, -1, "appearance.shadowColor");
 		lua_pop(L, 1);
 	}
 	if (field(L, index, "rings")) { parse_rings(L, cfg, -1); lua_pop(L, 1); }
@@ -1353,6 +1365,9 @@ chara_config_init(struct config *cfg)
 		.maximize_borders = true,
 		.maximize_titlebar = true,
 		.opacity = 1.0,
+		.cornerRadius = 10,
+		.shadowSize = 0,
+		.shadowColor = 0x66000000,
 		.ring_count = 1,
 		.rings = {
 			{ .width = 2, .focused = 0xffdfb7eb, .unfocused = 0xff2a2633 },

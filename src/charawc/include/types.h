@@ -28,6 +28,9 @@ struct values {
 	bool     maximize_borders, maximize_titlebar;
 	/* Window content opacity, 0 to 1. Frames keep their own glass alpha. */
 	double   opacity;
+	int32_t  cornerRadius;
+	int32_t  shadowSize;
+	uint32_t shadowColor;
 	struct ring rings[CHARA_MAX_RINGS];
 	unsigned ring_count;
 	char     *title_format;
