@@ -31,6 +31,7 @@ struct values {
 	int32_t  cornerRadius;
 	int32_t  shadowSize;
 	uint32_t shadowColor;
+	int32_t  blurRadius;
 	struct ring rings[CHARA_MAX_RINGS];
 	unsigned ring_count;
 	char     *title_format;
