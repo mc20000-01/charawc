@@ -35,7 +35,7 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
 	exit 0
 fi
 
-for binary in src/charawc/charawc src/charawc/charactl src/charabar/charabar; do
+for binary in src/charawc/charawc src/charawc/charactl src/charabar/charabar src/charanotif/charanotif; do
 	if [ ! -x "$ROOT/$binary" ]; then
 		echo "install.sh: $binary is missing; run ./build.sh first" >&2
 		exit 1
@@ -50,6 +50,7 @@ mkdir -p "$BUILT" "$BUILT/lib" "$CONFIG_DIR/log"
 install -m 755 "$ROOT/src/charawc/charawc"  "$BUILT/charawc"
 install -m 755 "$ROOT/src/charawc/charactl" "$BUILT/charactl"
 install -m 755 "$ROOT/src/charabar/charabar" "$BUILT/charabar"
+install -m 755 "$ROOT/src/charanotif/charanotif" "$BUILT/charanotif"
 
 # charawc links against libraries that exist only in this tree's ./prefix, and
 # its runpath looks beside itself first. Without copying them, moving or
@@ -99,7 +100,7 @@ logdir=$(dirname -- "$built")/log
 log=$logdir/session.log
 mkdir -p -- "$logdir"
 
-# charaWC starts charabar by name.
+# charaWC starts charabar/charanotif by name.
 PATH="$built:$PATH"
 export PATH
 export XDG_CURRENT_DESKTOP=charaWC

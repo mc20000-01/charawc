@@ -52,7 +52,7 @@ static const char *const bar_taskbar_overflows[] = { "shrink", "scroll", "none",
  */
 static const char *const bar_module_names[] = {
 	"workspaces", "window", "taskbar", "clock", "cpu", "memory", "network",
-	"volume", NULL
+	"volume", "notifications", NULL
 };
 
 #endif /* CHARA_BAR_SCHEMA_H */

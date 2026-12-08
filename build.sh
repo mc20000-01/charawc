@@ -91,9 +91,13 @@ step charabar
 cd "$SRC/charabar"
 make
 
+step charanotif
+cd "$SRC/charanotif"
+make
+
 printf '\nbuilt:\n'
 printf '  %s\n' "$SRC/charawc/charawc" "$SRC/charawc/charactl" \
-	"$SRC/charabar/charabar" "$SRC/neuswc/build/launch/swc-launch"
+	"$SRC/charabar/charabar" "$SRC/charanotif/charanotif" "$SRC/neuswc/build/launch/swc-launch"
 printf '\nswc-launch must be installed setuid root to start a session:\n'
 printf '  sudo install -m 4755 -o root -g root \\\n'
 printf '    %s /usr/local/bin/swc-launch\n' "$SRC/neuswc/build/launch/swc-launch"
