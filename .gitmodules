@@ -1,6 +1,6 @@
 [submodule "src/neuswc"]
 	path = src/neuswc
-	url = https://github.com/paddle1407/neuswc.git
+	url = https://github.com/mc20000-01/neuswc.git
 [submodule "src/neuwld"]
 	path = src/neuwld
 	url = https://github.com/paddle1407/neuwld.git
