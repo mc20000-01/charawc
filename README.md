@@ -24,6 +24,15 @@ A small Wayland compositor for Linux, built on
 - Screen locking, idle notification, clipboard and primary selection,
   drag and drop, themed cursor shapes, window activation and input methods,
   so ordinary desktop programs work.
+- Touch screens, through wl_touch: a finger moves the focus and raises the
+  window it lands on, and touch events reach the program underneath.
+  Absolute devices are calibrated to the output libinput associates with
+  them (the udev `WL_OUTPUT` property), falling back to the first screen.
+- Drawing tablets, through zwp_tablet_manager_v2: pen pressure, tilt,
+  distance, rotation, slider and wheel, tool cursor surfaces, and the
+  tablet's express-key pad with its buttons, rings, strips, dials, mode
+  groups and mode switching, so applications such as Krita and GIMP can
+  draw.
 
 Configuration is documented in [CONFIG.md](CONFIG.md).
 
@@ -124,6 +133,40 @@ The configuration is checked before the VT switches, so a mistake in
 
 A first run writes a starter `~/.config/charawc/config.lua`. Check it without
 starting a session with `charawc -C`.
+
+## Mapping a touchscreen or pen display to a monitor
+
+Absolute devices are placed on the monitor libinput associates with them. To
+name that monitor, give the device's input nodes a `WL_OUTPUT` property in
+udev; libinput reports it and charaWC uses the connector of the same name.
+Without it, the device is stretched over the first screen.
+
+Create `/etc/udev/rules.d/99-charawc-tablet.rules`. Match the device by name,
+or by vendor and product id; the rule applies to every event node of that
+device, so a pen display's pen, touch and pad nodes all follow it:
+
+```udev
+# Wacom Cintiq 16 (056a:0378) is the monitor on DisplayPort 2.
+SUBSYSTEM=="input", KERNEL=="event*", \
+  ATTRS{id/vendor}=="056a", ATTRS{id/product}=="0378", ENV{WL_OUTPUT}="DP-2"
+
+# A touchscreen on the built-in panel, matched by its kernel name.
+SUBSYSTEM=="input", KERNEL=="event*", \
+  ATTRS{name}=="ELAN2514:00 04F3:2ED0", ENV{WL_OUTPUT}="eDP-1"
+```
+
+The connector name must be exactly the one charaWC sees; `wlr-randr` lists
+them. Reload the rules and re-plug the device, then check the property:
+
+```sh
+sudo udevadm control --reload
+sudo udevadm trigger --subsystem-match=input
+udevadm info /dev/input/event7 | grep WL_OUTPUT
+```
+
+libinput reads the property when it opens the device, so unplug and replug it
+(or restart the session) after adding the rule. If a monitor's connector name
+changes, the `WL_OUTPUT` value has to follow it.
 
 ## Building without libspng
 
