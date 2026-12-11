@@ -16,8 +16,9 @@ LOG=$LOGDIR/run.log
 mkdir -p -- "$LOGDIR"
 
 CHARAWC=$ROOT/src/charawc/charawc
-# charaWC launches charabar by name, so the build tree goes on PATH.
-PATH=$ROOT/src/charawc:$ROOT/src/charabar:$PATH
+# charaWC launches charabar and charanotif by name, so the build tree goes
+# on PATH. charanotif is built in its own directory, not beside charawc.
+PATH=$ROOT/src/charawc:$ROOT/src/charabar:$ROOT/src/charanotif:$PATH
 LD_LIBRARY_PATH=$ROOT/prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 export PATH LD_LIBRARY_PATH
 
