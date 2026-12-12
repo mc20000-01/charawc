@@ -1076,7 +1076,8 @@ parse_bar(lua_State *L, struct config *cfg, int index)
 	FIELDS(L, index, "bar", "enabled", "position", "layer", "height",
 	       "exclusive", "background", "foreground", "accent", "muted",
 	       "font", "padding", "spacing", "modules", "workspaces", "window",
-	       "taskbar", "clock", "cpu", "memory", "network", "volume");
+	       "taskbar", "clock", "cpu", "memory", "network", "volume",
+	       "battery", "brightness", "session");
 
 	if (field(L, index, "enabled")) { cfg->bar.enabled = boolean(L, -1, "bar.enabled"); lua_pop(L, 1); }
 	if (field(L, index, "position")) { one_of(L, -1, "bar.position", positions); lua_pop(L, 1); }
@@ -1138,8 +1139,16 @@ parse_bar(lua_State *L, struct config *cfg, int index)
 		if (field(L, t, "scroll_step")) { integer(L, -1, "bar.taskbar.scroll_step", BAR_TASKBAR_SCROLL_STEP_MIN, BAR_TASKBAR_SCROLL_STEP_MAX); lua_pop(L, 1); }
 		lua_pop(L, 1);
 	}
+	if (field(L, index, "session")) {
+		int t = lua_gettop(L);
+		FIELDS(L, t, "bar.session", "lock_command", "logout_command", "login_command");
+		bar_string(L, t, "lock_command", "bar.session.lock_command", false, 256);
+		bar_string(L, t, "logout_command", "bar.session.logout_command", false, 256);
+		bar_string(L, t, "login_command", "bar.session.login_command", false, 256);
+		lua_pop(L, 1);
+	}
 
-	const char *timed[] = { "clock", "cpu", "memory", "network", "volume" };
+	const char *timed[] = { "clock", "cpu", "memory", "network", "volume", "battery", "brightness" };
 	for (size_t i = 0; i < sizeof(timed) / sizeof(*timed); ++i) {
 		if (!field(L, index, timed[i]))
 			continue;
@@ -1153,7 +1162,9 @@ parse_bar(lua_State *L, struct config *cfg, int index)
 			bar_string(L, t, "format", "bar.volume.format", false, BAR_MODULE_FORMAT_SIZE);
 			bar_string(L, t, "format_muted", "bar.volume.format_muted", true, BAR_MODULE_FORMAT_SIZE);
 		} else {
-			FIELDS(L, t, "bar timed module", "format", "interval");
+			char path[64];
+			snprintf(path, sizeof(path), "bar.%s", timed[i]);
+			FIELDS(L, t, path, "format", "interval");
 			bar_string(L, t, "format", "bar module format", false, !strcmp(timed[i], "clock") ? BAR_CLOCK_FORMAT_SIZE : BAR_MODULE_FORMAT_SIZE);
 		}
 		/* The volume module also refreshes on SIGUSR1, so 0 means "never
@@ -1648,12 +1659,15 @@ static const char config_example[] =
 	"		modules = {\n"
 	"			left = { \"workspaces\" },\n"
 	"			center = { \"taskbar\" },\n"
-	"			right = { \"memory\", \"clock\" },\n"
+	"			right = { \"notifications\", \"brightness\", \"battery\", \"memory\", \"clock\", \"session\" },\n"
 	"		},\n"
 	"		-- Formats are strftime: %H:%M is a 24-hour clock, %I:%M %p a 12-hour\n"
 	"		-- one. %H is the hour and %M the minute; %m and %h are months.\n"
 	"		clock = { format = \"%a %d/%m/%Y  %H:%M\", interval = 30 },\n"
 	"		memory = { format = \"RAM %p%\", interval = 2 },\n"
+	"		battery = { format = \"%i %p%%\", interval = 10 },\n"
+	"		brightness = { format = \"󰃠 %p%%\", interval = 2 },\n"
+	"		session = { lock_command = \"swaylock -f\", logout_command = \"charactl quit\" },\n"
 	"	},\n"
 	"\n"
 	"	-- Windows float unless this is on. Floating stays available either\n"

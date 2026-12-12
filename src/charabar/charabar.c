@@ -63,6 +63,9 @@ enum module_type {
 	MODULE_NETWORK,
 	MODULE_VOLUME,
 	MODULE_NOTIFICATIONS,
+	MODULE_BATTERY,
+	MODULE_BRIGHTNESS,
+	MODULE_SESSION,
 };
 
 struct bar_config {
@@ -80,8 +83,10 @@ struct bar_config {
 	char clock_format[BAR_CLOCK_FORMAT_SIZE], cpu_format[BAR_MODULE_FORMAT_SIZE], memory_format[BAR_MODULE_FORMAT_SIZE];
 	char network_online[BAR_MODULE_FORMAT_SIZE], network_offline[BAR_MODULE_FORMAT_SIZE];
 	char volume_format[BAR_MODULE_FORMAT_SIZE], volume_muted[BAR_MODULE_FORMAT_SIZE];
+	char battery_format[BAR_MODULE_FORMAT_SIZE], brightness_format[BAR_MODULE_FORMAT_SIZE];
+	char session_lock_cmd[256], session_logout_cmd[256], session_login_cmd[256];
 	unsigned clock_interval, cpu_interval, memory_interval, network_interval;
-	unsigned volume_interval;
+	unsigned volume_interval, battery_interval, brightness_interval;
 	/* Whether the config named a clock interval, as opposed to the default
 	 * standing in for one; see clock_resolution. */
 	bool clock_interval_set;
@@ -91,7 +96,7 @@ struct output;
 struct workspace;
 struct toplevel;
 
-enum hit_type { HIT_WORKSPACE, HIT_TOPLEVEL, HIT_NOTIFICATIONS };
+enum hit_type { HIT_WORKSPACE, HIT_TOPLEVEL, HIT_NOTIFICATIONS, HIT_SESSION };
 struct hit {
 	enum hit_type type;
 	int x1, x2;
@@ -218,7 +223,7 @@ struct app {
 	struct toplevel *toplevels;
 	struct bar_config config;
 	char clock_text[TEXT_SIZE], cpu_text[128], memory_text[128], network_text[128];
-	char volume_text[128], notif_text[64];
+	char volume_text[128], notif_text[64], battery_text[64], brightness_text[64], session_text[64];
 	bool volume_muted;
 	/* wpctl runs as a child whose pipe joins the main poll set; see
 	 * volume_start. -1 when no query is outstanding. */
@@ -278,11 +283,18 @@ static void config_defaults(struct bar_config *config)
 	strcpy(config->network_offline, "Offline");
 	strcpy(config->volume_format, "VOL %p%");
 	strcpy(config->volume_muted, "Muted");
+	strcpy(config->battery_format, "BAT %p%%");
+	strcpy(config->brightness_format, "BRI %p%%");
+	strcpy(config->session_lock_cmd, "swaylock -f");
+	strcpy(config->session_logout_cmd, "charactl quit");
+	strcpy(config->session_login_cmd, "kitty -e sh -lc 'echo Login: configure session.login_command; exec $SHELL'");
 	config->clock_interval = 1;
 	config->cpu_interval = 2;
 	config->memory_interval = 2;
 	config->network_interval = 2;
 	config->volume_interval = 0; /* zero: refresh on SIGUSR1 only */
+	config->battery_interval = 10;
+	config->brightness_interval = 2;
 }
 
 static uint32_t parse_color(const char *text, uint32_t fallback)
@@ -373,7 +385,7 @@ static enum module_type module_from_name(const char *name, bool *valid)
 	static const enum module_type types[] = {
 		MODULE_WORKSPACES, MODULE_WINDOW, MODULE_TASKBAR, MODULE_CLOCK,
 		MODULE_CPU, MODULE_MEMORY, MODULE_NETWORK, MODULE_VOLUME,
-		MODULE_NOTIFICATIONS,
+		MODULE_NOTIFICATIONS, MODULE_BATTERY, MODULE_BRIGHTNESS, MODULE_SESSION,
 	};
 	_Static_assert(sizeof(types) / sizeof(*types) == BAR_OPTION_COUNT(bar_module_names),
 	               "bar_module_names and module_from_name types must match");
@@ -646,6 +658,30 @@ static bool config_load(const char *path, const char *settings, struct bar_confi
 		}
 		lua_pop(L, 1);
 	}
+	if (lua_field(L, bar, "battery")) {
+		if (lua_istable(L, -1)) {
+			lua_string_field(L, -1, "format", config->battery_format, sizeof(config->battery_format));
+			config->battery_interval = lua_uint_field(L, -1, "interval", config->battery_interval,
+				BAR_TIMED_INTERVAL_MIN, BAR_TIMED_INTERVAL_MAX);
+		}
+		lua_pop(L, 1);
+	}
+	if (lua_field(L, bar, "brightness")) {
+		if (lua_istable(L, -1)) {
+			lua_string_field(L, -1, "format", config->brightness_format, sizeof(config->brightness_format));
+			config->brightness_interval = lua_uint_field(L, -1, "interval", config->brightness_interval,
+				BAR_TIMED_INTERVAL_MIN, BAR_TIMED_INTERVAL_MAX);
+		}
+		lua_pop(L, 1);
+	}
+	if (lua_field(L, bar, "session")) {
+		if (lua_istable(L, -1)) {
+			lua_string_field(L, -1, "lock_command", config->session_lock_cmd, sizeof(config->session_lock_cmd));
+			lua_string_field(L, -1, "logout_command", config->session_logout_cmd, sizeof(config->session_logout_cmd));
+			lua_string_field(L, -1, "login_command", config->session_login_cmd, sizeof(config->session_login_cmd));
+		}
+		lua_pop(L, 1);
+	}
 	lua_close(L);
 	return !config_invalid;
 }
@@ -826,6 +862,72 @@ static void update_memory(void)
 	              app.config.memory_format, "%p", number);
 }
 
+
+static void update_battery(void)
+{
+	const char *base = "/sys/class/power_supply";
+	const char *names[] = {"BAT0","BAT1","BAT2",NULL};
+	char path[256], status[32] = "";
+	int cap = -1;
+	for (int i = 0; names[i]; ++i) {
+		FILE *f;
+		snprintf(path, sizeof(path), "%s/%s/capacity", base, names[i]);
+		f = fopen(path, "re");
+		if (!f) continue;
+		if (fscanf(f, "%d", &cap) != 1) { fclose(f); cap = -1; continue; }
+		fclose(f);
+		snprintf(path, sizeof(path), "%s/%s/status", base, names[i]);
+		f = fopen(path, "re");
+		if (f) { if (fscanf(f, "%31s", status) != 1) status[0] = 0; fclose(f); }
+		break;
+	}
+	if (cap < 0) {
+		snprintf(app.battery_text, sizeof(app.battery_text), "BAT N/A");
+		return;
+	}
+	char num[16], icon[8];
+	snprintf(num, sizeof(num), "%d", cap);
+	/* simple icon by level */
+	if (!strcmp(status, "Charging")) snprintf(icon, sizeof(icon), "");
+	else if (cap >= 90) snprintf(icon, sizeof(icon), "");
+	else if (cap >= 60) snprintf(icon, sizeof(icon), "");
+	else if (cap >= 40) snprintf(icon, sizeof(icon), "");
+	else if (cap >= 15) snprintf(icon, sizeof(icon), "");
+	else snprintf(icon, sizeof(icon), "");
+	{
+		char tmp[128];
+		replace_token(tmp, sizeof(tmp), app.config.battery_format, "%p", num);
+		replace_token(app.battery_text, sizeof(app.battery_text), tmp, "%i", icon);
+	}
+}
+
+static void update_brightness(void)
+{
+	const char *dirs[] = {"/sys/class/backlight/intel_backlight", "/sys/class/backlight/acpi_video0", NULL};
+	int cur = -1, max = -1;
+	for (int i = 0; dirs[i]; ++i) {
+		char path[256];
+		FILE *f;
+		snprintf(path, sizeof(path), "%s/brightness", dirs[i]);
+		f = fopen(path, "re");
+		if (!f) continue;
+		if (fscanf(f, "%d", &cur) != 1) { fclose(f); cur = -1; continue; }
+		fclose(f);
+		snprintf(path, sizeof(path), "%s/max_brightness", dirs[i]);
+		f = fopen(path, "re");
+		if (!f) { cur = -1; continue; }
+		if (fscanf(f, "%d", &max) != 1) { fclose(f); cur = -1; max = -1; continue; }
+		fclose(f);
+		break;
+	}
+	if (cur < 0 || max <= 0) {
+		snprintf(app.brightness_text, sizeof(app.brightness_text), "BRI N/A");
+		return;
+	}
+	char num[16];
+	snprintf(num, sizeof(num), "%d", (cur * 100 + max / 2) / max);
+	replace_token(app.brightness_text, sizeof(app.brightness_text), app.config.brightness_format, "%p", num);
+}
 static void update_network(void)
 {
 	struct ifaddrs *addresses = NULL;
@@ -1419,6 +1521,17 @@ static int render_module(enum module_type module, struct output *output,
 		int width = draw_text(output, cr, layout, text, x, app.config.foreground, draw);
 		if (draw)
 			add_hit(output, HIT_NOTIFICATIONS, x, x + width, NULL);
+		return width;
+	}
+	case MODULE_BATTERY:
+		return draw_text(output, cr, layout, app.battery_text[0] ? app.battery_text : "BAT", x, app.config.foreground, draw);
+	case MODULE_BRIGHTNESS:
+		return draw_text(output, cr, layout, app.brightness_text[0] ? app.brightness_text : "BRI", x, app.config.foreground, draw);
+	case MODULE_SESSION: {
+		const char *text = app.session_text[0] ? app.session_text : "⏻";
+		int width = draw_text(output, cr, layout, text, x, app.config.accent, draw);
+		if (draw)
+			add_hit(output, HIT_SESSION, x, x + width, NULL);
 		return width;
 	}
 	}
@@ -2365,6 +2478,15 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
 			notif_send("toggle-center");
 		} else if (hit->type == HIT_NOTIFICATIONS && button == BTN_RIGHT) {
 			notif_send("dismiss-all");
+		} else if (hit->type == HIT_SESSION && button == BTN_LEFT) {
+			char cmd[1024];
+			snprintf(cmd, sizeof(cmd),
+				"sh -c 'choice=$(printf \"Lock\\nLogin\\nLogout\\nRestart charaWC\\nReload config\\n\" | rofi -dmenu -p Session 2>/dev/null); "
+				"case \"$choice\" in Lock) %s ;; Login) %s ;; Logout) %s ;; \"Restart charaWC\") charactl restart ;; \"Reload config\") charactl reload ;; esac' &",
+				app.config.session_lock_cmd[0] ? app.config.session_lock_cmd : "loginctl lock-session",
+				app.config.session_login_cmd[0] ? app.config.session_login_cmd : "true",
+				app.config.session_logout_cmd[0] ? app.config.session_logout_cmd : "charactl quit");
+			(void)system(cmd);
 		} else if (hit->type == HIT_TOPLEVEL && hit->toplevel->proxy) {
 			if (button == BTN_LEFT) {
 				if (hit->toplevel->minimized)
@@ -2639,16 +2761,18 @@ static void handle_signal(int signal_number)
  * worst; refresh_module notices the jump on the next wakeup either way.
  */
 static int next_timeout_ms(time_t now, time_t last_cpu, time_t last_memory,
-		time_t last_network, time_t last_volume)
+		time_t last_network, time_t last_volume, time_t last_battery, time_t last_brightness)
 {
 	const struct {
 		enum module_type type;
 		unsigned interval;
 		time_t last;
 	} timed[] = {
-		{ MODULE_CPU,     app.config.cpu_interval,     last_cpu },
-		{ MODULE_MEMORY,  app.config.memory_interval,  last_memory },
-		{ MODULE_NETWORK, app.config.network_interval, last_network },
+		{ MODULE_CPU,        app.config.cpu_interval,        last_cpu },
+		{ MODULE_MEMORY,     app.config.memory_interval,     last_memory },
+		{ MODULE_NETWORK,    app.config.network_interval,    last_network },
+		{ MODULE_BATTERY,    app.config.battery_interval,    last_battery },
+		{ MODULE_BRIGHTNESS, app.config.brightness_interval, last_brightness },
 	};
 	int64_t wait = 60000;
 
@@ -2876,7 +3000,11 @@ int main(int argc, char **argv)
 	app.running = true;
 	time_t last_clock = time(NULL), last_cpu = last_clock,
 	       last_memory = last_clock, last_network = last_clock,
-	       last_volume = last_clock;
+	       last_volume = last_clock, last_battery = last_clock,
+	       last_brightness = last_clock;
+	if (module_enabled(MODULE_BATTERY)) update_battery();
+	if (module_enabled(MODULE_BRIGHTNESS)) update_brightness();
+	snprintf(app.session_text, sizeof(app.session_text), "⏻");
 	while (app.running && !stop_requested) {
 		if (wl_display_dispatch_pending(app.display) < 0)
 			break;
@@ -2898,7 +3026,7 @@ int main(int argc, char **argv)
 		}
 		int result = poll(pollfds, nfds,
 			next_timeout_ms(time(NULL), last_cpu, last_memory, last_network,
-			                last_volume));
+			                last_volume, last_battery, last_brightness));
 		if (result < 0 && errno != EINTR)
 			break;
 		if (result > 0 && (pollfds[0].revents & (POLLERR | POLLHUP)))
@@ -2918,6 +3046,10 @@ int main(int argc, char **argv)
 			app.config.memory_interval, app.memory_text, update_memory);
 		changed |= refresh_module(MODULE_NETWORK, now, &last_network,
 			app.config.network_interval, app.network_text, update_network);
+		changed |= refresh_module(MODULE_BATTERY, now, &last_battery,
+			app.config.battery_interval, app.battery_text, update_battery);
+		changed |= refresh_module(MODULE_BRIGHTNESS, now, &last_brightness,
+			app.config.brightness_interval, app.brightness_text, update_brightness);
 		/* The reading arrives later, through volume_poll; this only starts
 		 * the query, when SIGUSR1 asks for one or the interval is up. */
 		if (module_enabled(MODULE_VOLUME)) {
