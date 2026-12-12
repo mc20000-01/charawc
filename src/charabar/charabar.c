@@ -1528,7 +1528,7 @@ static int render_module(enum module_type module, struct output *output,
 	case MODULE_BRIGHTNESS:
 		return draw_text(output, cr, layout, app.brightness_text[0] ? app.brightness_text : "BRI", x, app.config.foreground, draw);
 	case MODULE_SESSION: {
-		const char *text = app.session_text[0] ? app.session_text : "⏻";
+		const char *text = app.session_text[0] ? app.session_text : "";
 		int width = draw_text(output, cr, layout, text, x, app.config.accent, draw);
 		if (draw)
 			add_hit(output, HIT_SESSION, x, x + width, NULL);
