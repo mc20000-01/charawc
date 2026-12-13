@@ -173,11 +173,24 @@ exec dbus-run-session -- "$launch" -- "$charawc" >> "$log" 2>&1
 SESSION_SCRIPT
 chmod 755 "$SESSION"
 
+# Keep the entry home-independent: when the session lives under $HOME, write
+# the path with a leading ~ so the shell expands it at launch, rather than
+# baking in an absolute path that breaks if the home directory moves.
+# (Exec does not expand $HOME itself.)
+case $SESSION in
+	"$HOME"/*)
+		exec_line="sh -c \"~/${SESSION#"$HOME"/}\""
+		;;
+	*)
+		exec_line="\"$SESSION\""
+		;;
+esac
+
 cat > "$DESKTOP" <<DESKTOP_ENTRY
 [Desktop Entry]
 Name=charaWC
 Comment=charaWC Wayland compositor
-Exec="$SESSION"
+Exec=$exec_line
 Type=Application
 DesktopNames=charaWC
 DESKTOP_ENTRY
