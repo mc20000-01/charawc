@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,6 +31,16 @@ chara_login_conversation(int count, const struct pam_message **messages,
 			break;
 		case PAM_ERROR_MSG:
 		case PAM_TEXT_INFO:
+			/* Keep the text for the prompt. PAM messages may span
+			 * several lines; a single line is what fits the card. */
+			if (credentials && messages[i]->msg) {
+				struct login_pam_credentials *mutable =
+				    (struct login_pam_credentials *)credentials;
+
+				snprintf(mutable->error, sizeof(mutable->error), "%s",
+				         messages[i]->msg);
+				mutable->error[strcspn(mutable->error, "\r\n")] = '\0';
+			}
 			break;
 		default:
 			/* A style this code does not know how to answer: leave

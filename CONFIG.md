@@ -109,6 +109,7 @@ key falls back to:
 | `bar` | disabled | Starts `charabar`. See [The bar](#the-bar). |
 | `tiling` | disabled, master, 55%, 6px gaps | How workspaces tile. See [Tiling](#tiling). |
 | `overview` | monitor scope, labels on | The packed window picker. See [Overview](#overview). |
+| `input` | half-speed scrolling, 3-finger swipes | Wheel speed and touchpad swipe gestures. See [Input](#input). |
 | `login` | disabled, PAM service `login` | The built-in login screen that holds the session before anything starts. See [Login](#login). |
 | `bindings` | the built-in set | Keys and what they run. See [Key bindings](#key-bindings). |
 | `rules` | none | Per-application geometry, ids and tiling. See [Rules](#rules). |
@@ -303,8 +304,10 @@ column takes, 10 to 100 percent, default 50. A window of weight 1.0 gets that
 share, and a window's share from `tile_resize_left`/`tile_resize_right` or from
 another layout scales it, so a column can be wider or narrower than the default.
 When the columns are wider than the viewport the content scrolls: the mouse
-wheel over the workspace moves it 60 pixels per notch, focusing a column with
-`focus_left`/`focus_right` brings it into view, and `tile_layout_next` back to
+wheel over the workspace moves it 30 pixels per notch, a three-finger swipe
+sideways moves it with the fingers and settles on the nearest column, focusing
+a column with `focus_left`/`focus_right` brings it into view (centred when it
+fits), and `tile_layout_next` back to
 another layout keeps every window's weight and place. `tile_scrolling_toggle`
 switches to scrolling and back to whichever layout the workspace had before,
 so it can be bound as a one-key niri mode. Columns are not squeezed
@@ -340,6 +343,9 @@ is not squeezed past it -- the fence stops there instead.
 | `tile_master_count` | Change the master count by the given amount. |
 | `tile_master_ratio` | Change the master ratio by the given percentage. |
 | `get_tiling` | The layout, how many windows are tiled, the master settings, and whether the workspace tiles. |
+
+A three-finger swipe up or down changes workspace, wrapping at the ends; a
+shorter swipe does nothing.
 
 With the mouse, on a tiled window:
 
@@ -694,6 +700,26 @@ Leaving `bindings` out entirely gives a default set: `mod+Return` a terminal,
 minimize and restore, `mod+c` centre, `mod+h`/`mod+j`/`mod+k`/`mod+l`
 focus left/down/up/right, `mod+1`..`mod+9`
 workspaces, `mod+shift+r` reload, `mod+ctrl+r` restart, `mod+shift+e` quit.
+
+## Input
+
+```lua
+input = {
+    scroll_factor = 50,   -- percent of libinput's own speed
+    swipe_fingers = 3,    -- 0 turns swipes off
+    swipe_threshold = 90, -- pixels for a vertical swipe to change workspace
+}
+```
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `scroll_factor` | `50` | Wheel and touchpad scrolling in percent of libinput's speed, 5 to 2000. `100` leaves it untouched. |
+| `swipe_fingers` | `3` | Fingers a touchpad swipe needs; `0` disables gestures. |
+| `swipe_threshold` | `90` | Pixels a vertical swipe must travel before it changes workspace. |
+
+A swipe sideways on a niri (`scrolling`) workspace moves the columns with the
+fingers and settles on the nearest one. A swipe up or down changes workspace
+and wraps at the ends. A swipe shorter than `swipe_threshold` does nothing.
 
 ## Mouse
 

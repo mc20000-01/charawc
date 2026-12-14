@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <pwd.h>
 #include <unistd.h>
 #include <signal.h>
 #include <stdio.h>
@@ -55,6 +56,30 @@ chara_argv_copy(char *const *argv)
 	return copy;
 }
 
+/*
+ * What a program started by the compositor sees as its working directory.
+ *
+ * The compositor may itself have been started from anywhere -- a shell in a
+ * project, a VT, a display manager's own directory -- and children would
+ * inherit that, leaving a fresh shell's `pwd` pointing at whatever was going
+ * on when the session began. A session starts in the home directory, and PWD
+ * is set to match so shells that read it do not disagree with getcwd().
+ */
+static void
+enter_home(void)
+{
+	const char *home = getenv("HOME");
+	struct passwd *pw;
+
+	if ((!home || !*home) && (pw = getpwuid(getuid())) && pw->pw_dir && *pw->pw_dir)
+		home = pw->pw_dir;
+	if (!home || *home != '/')
+		return;
+	if (chdir(home) < 0)
+		return;
+	setenv("PWD", home, 1);
+}
+
 pid_t
 chara_spawn_process(char *const *argv, bool stop_on_exit)
 {
@@ -86,6 +111,7 @@ chara_spawn_process(char *const *argv, bool stop_on_exit)
 	(void)parent;
 	(void)stop_on_exit;
 #endif
+	enter_home();
 	execvp(argv[0], argv);
 	dprintf(STDERR_FILENO, "charawc: couldn't execute %s: %s\n", argv[0], strerror(errno));
 	_exit(127);

@@ -1028,6 +1028,21 @@ chara_tiling_scroll(struct screen *s, int32_t pixels)
 }
 
 void
+chara_tiling_scroll_snap(struct screen *s)
+{
+	struct plan p;
+
+	if (!s || s->ws < 1 || s->ws > CHARA_WORKSPACES ||
+	    s->tiles[s->ws].layout != TILE_SCROLLING)
+		return;
+	if (!build_plan(s, s->ws, &p))
+		return;
+	if (tile_scroll_snap(&s->tiles[s->ws], p.items, p.n, p.area, p.inner,
+	                     p.outer))
+		chara_tiling_dirty(s, s->ws);
+}
+
+void
 chara_tiling_equalize(struct screen *s, uint8_t ws)
 {
 	struct client *members[TILE_MAX_WINDOWS];

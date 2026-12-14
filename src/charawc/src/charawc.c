@@ -957,6 +957,7 @@ reload_now(void *data)
 	if (!wallpaper_same)
 		apply_wallpaper();
 	update_bar(config.bar.enabled, bar_changed);
+	swc_set_scroll_factor(config.input.scroll_factor);
 	chara_bind_mouse(config.values.mod);
 
 	/*
@@ -1323,6 +1324,7 @@ main(int argc, char **argv)
 	 * A value already in the environment, including "0", is left alone. */
 	setenv("QT_WAYLAND_RECONNECT", "1", 0);
 	export_cursor_theme();
+	swc_set_scroll_factor(config.input.scroll_factor);
 	setup();
 	load_cursor_theme();
 	apply_wallpaper();

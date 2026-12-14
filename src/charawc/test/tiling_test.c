@@ -415,6 +415,22 @@ test_scrolling(void)
 	tile_scroll_reveal(&ws, items, 3, area, 0, 0, 0);
 	check("first column back to the left edge", ws.scroll == 0);
 
+	/* A column that fits is centred, so both neighbours stay visible. */
+	reset(4);
+	tile_arrange(&ws, items, 4, area, 0, 0);
+	tile_scroll(&ws, items, 4, area, 0, 0, -10000);
+	tile_scroll_reveal(&ws, items, 4, area, 0, 0, 1);
+	check("a middle column is centred in the viewport", ws.scroll == 250);
+
+	/* Letting go of a swipe settles on the column nearest the centre. */
+	ws.scroll = 550;
+	check("snapping moves the view to a column",
+	      tile_scroll_snap(&ws, items, 4, area, 0, 0) && ws.scroll == 750);
+	tile_arrange(&ws, items, 4, area, 0, 0);
+	check("and the column it chose is centred",
+	      items[2].rect.x == 250 && items[2].rect.width == 500);
+	tile_scroll_reveal(&ws, items, 4, area, 0, 0, 0);
+
 	/* Fewer columns than fit: left aligned, and nothing to scroll. */
 	reset(1);
 	tile_arrange(&ws, items, 1, area, 0, 0);

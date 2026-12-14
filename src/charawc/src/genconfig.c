@@ -245,6 +245,10 @@ write_config(FILE *out)
 		"\t\tscrolling = { width = 50 },\n"
 		"\t},\n"
 		"\n"
+		"\t-- Wheel/touchpad speed (100 is libinput's own) and touchpad\n"
+		"\t-- swipes: fingers needed, and pixels to change workspace.\n"
+		"\tinput = { scroll_factor = 50, swipe_fingers = 3, swipe_threshold = 90 },\n"
+		"\n"
 		"\tbindings = {\n"
 		"\t\t{ key = \"mod+Return\", spawn = { ", out);
 	lua_string(out, terminal);

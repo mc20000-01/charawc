@@ -694,25 +694,36 @@ static const sd_bus_vtable notifVtable[] = {
   SD_BUS_VTABLE_END
 };
 
-static void setupBus(void) {
+static bool setupBus(void) {
   int r;
   r = sd_bus_open_user(&app.bus);
   if (r < 0) {
     fprintf(stderr, "charanotif: sd_bus_open_user: %s\n", strerror(-r));
-    return;
+    return false;
   }
   r = sd_bus_add_object_vtable(app.bus, &app.slot, "/org/freedesktop/Notifications",
     "org.freedesktop.Notifications", notifVtable, &app);
   if (r < 0) {
     fprintf(stderr, "charanotif: add vtable: %s\n", strerror(-r));
-    return;
+    return false;
   }
-  r = sd_bus_request_name(app.bus, "org.freedesktop.Notifications", 0);
+  /* Taking the name is the check that this is the only notifier. Another
+   * daemon that allows replacement can be displaced; one that does not
+   * leaves this instance with nothing to serve, and it must not touch the
+   * socket or state file the running one owns. */
+  r = sd_bus_request_name(app.bus, "org.freedesktop.Notifications",
+    SD_BUS_NAME_REPLACE_EXISTING | SD_BUS_NAME_ALLOW_REPLACEMENT);
+  if (r == -EEXIST) {
+    fprintf(stderr, "charanotif: another notification daemon already owns "
+                    "org.freedesktop.Notifications\n");
+    return false;
+  }
   if (r < 0) {
     fprintf(stderr, "charanotif: request name: %s\n", strerror(-r));
-    return;
+    return false;
   }
   app.busFd = sd_bus_get_fd(app.bus);
+  return true;
 }
 
 static const char *socketPath(void) {
@@ -861,7 +872,12 @@ int main(void) {
     cleanup();
     return 1;
   }
-  setupBus();
+  /* The bus name comes first: if another notifier owns it, this process
+   * has no business replacing that instance's control socket or state. */
+  if (!setupBus()) {
+    cleanup();
+    return 1;
+  }
   setupControl();
   writeState();
   app.running = true;

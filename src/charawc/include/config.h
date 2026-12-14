@@ -86,6 +86,16 @@ struct overview_config {
 	int32_t inner_gap, outer_gap;
 };
 
+struct input_config {
+	/* Wheel and touchpad speed as a share of libinput's own, so 0.5 is
+	 * half speed and 1.0 leaves it untouched. */
+	double scroll_factor;
+	/* Fingers a swipe needs; 0 turns gestures off. */
+	unsigned swipe_fingers;
+	/* Pixels a vertical swipe must travel to change workspace. */
+	int32_t swipe_threshold;
+};
+
 struct login_config {
 	/* Show the built-in prompt before anything is started. */
 	bool enabled;
@@ -104,6 +114,7 @@ struct config {
 	struct bar_config bar;
 	struct tiling_config tiling;
 	struct overview_config overview;
+	struct input_config input;
 	struct login_config login;
 };
 
@@ -213,6 +224,8 @@ bool chara_tiling_master_ratio(struct screen *, uint8_t ws, int32_t percent);
 void chara_tiling_equalize(struct screen *, uint8_t ws);
 /* Scroll a scrolling workspace by pixels, as the wheel does. */
 void chara_tiling_scroll(struct screen *, int32_t pixels);
+/* Settle a scrolling workspace on the column nearest the middle of the view. */
+void chara_tiling_scroll_snap(struct screen *);
 /* Bring a window into view on a scrolling workspace. */
 void chara_tiling_reveal(const struct client *);
 struct tile_ws *chara_tiling_ws(struct screen *, uint8_t ws);

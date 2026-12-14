@@ -1218,11 +1218,80 @@ wheel_handler(void *data, uint32_t time, uint32_t axis, int32_t value120)
 	swc_pointer_send_axis(time, axis, value120);
 }
 
+/*
+ * Touchpad swipes.
+ *
+ * Sideways, they move the columns of a niri workspace under the fingers; up
+ * or down they change workspace once the swipe has gone far enough. How many
+ * fingers and how far are configurable (input.swipe_fingers and
+ * input.swipe_threshold); shorter swipes do nothing, so resting a hand on the
+ * pad does not switch anything.
+ */
+
+static struct {
+	bool active;
+	bool scrolled;
+	struct screen *screen;
+	int32_t total_x, total_y;
+} swipe;
+
+static void
+swipe_handler(void *data, enum swc_gesture_phase phase, uint32_t fingers,
+              int32_t dx, int32_t dy)
+{
+	struct screen *s;
+
+	(void)data;
+	if (!config.input.swipe_fingers ||
+	    fingers < config.input.swipe_fingers || chara_login_pending())
+		return;
+	if (phase == SWC_GESTURE_BEGIN) {
+		swipe.active = true;
+		swipe.scrolled = false;
+		swipe.screen = chara_active_screen();
+		swipe.total_x = swipe.total_y = 0;
+		return;
+	}
+	if (!swipe.active)
+		return;
+	s = swipe.screen;
+	swipe.total_x += dx;
+	swipe.total_y += dy;
+	if (phase == SWC_GESTURE_UPDATE) {
+		if (!s || s->ws < 1 || s->ws > CHARA_WORKSPACES ||
+		    s->tiles[s->ws].layout != TILE_SCROLLING)
+			return;
+		if (abs(swipe.total_x) <= abs(swipe.total_y))
+			return;
+		/* The content follows the fingers: swiping left moves it left,
+		 * which brings the columns to the right into view. */
+		chara_tiling_scroll(s, -dx);
+		swipe.scrolled = true;
+		return;
+	}
+	/* End: settle on a column, or change workspace if this was a tall swipe. */
+	if (s && swipe.scrolled)
+		chara_tiling_scroll_snap(s);
+	else if (s && abs(swipe.total_y) > abs(swipe.total_x) &&
+	         abs(swipe.total_y) >= config.input.swipe_threshold) {
+		uint8_t ws = s->ws;
+
+		if (swipe.total_y < 0)
+			ws = ws >= CHARA_WORKSPACES ? 1 : (uint8_t)(ws + 1);
+		else
+			ws = ws <= 1 ? CHARA_WORKSPACES : (uint8_t)(ws - 1);
+		chara_ws_go_to(s, ws);
+	}
+	swipe.active = false;
+	swipe.screen = NULL;
+	swipe.scrolled = false;
+}
+
 void
 chara_bind_mouse(uint32_t mod)
 {
 	static uint32_t bound;
-	static bool have_bound, have_wheel;
+	static bool have_bound, have_wheel, have_gesture;
 
 	/* swc_add_binding only ever appends, so the pair installed by the last
 	 * call has to go first. Without that a reload leaves another pair behind
@@ -1231,6 +1300,13 @@ chara_bind_mouse(uint32_t mod)
 	 * binding mid-press releases it, which is what the handlers expect --
 	 * and also why a reload that kept the same mod leaves the pair alone
 	 * rather than cutting short a drag that is under way. */
+	/* Gestures are independent of the modifier and of reloads. */
+	/* One wildcard handler; the finger count is checked against the live
+	 * configuration so a reload can change it. */
+	if (!have_gesture) {
+		swc_add_gesture_binding(0, swipe_handler, NULL);
+		have_gesture = true;
+	}
 	if (have_bound && bound == mod)
 		return;
 	if (have_bound) {

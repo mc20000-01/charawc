@@ -96,6 +96,26 @@ test_quiet_messages(void)
 }
 
 static void
+test_error_text_kept(void)
+{
+	struct login_pam_credentials credentials = {
+		.user = "alice",
+		.password = "pw",
+	};
+	struct pam_message error = {
+		.msg_style = PAM_ERROR_MSG,
+		.msg = "Authentication failure\n",
+	};
+	const struct pam_message *messages[] = { &error };
+	struct pam_response *responses = NULL;
+
+	chara_login_conversation(1, messages, &responses, &credentials);
+	check("a PAM error is kept for the prompt",
+	      !strcmp(credentials.error, "Authentication failure"));
+	free_responses(1, responses);
+}
+
+static void
 test_several_prompts(void)
 {
 	struct login_pam_credentials credentials = {
@@ -189,6 +209,7 @@ main(void)
 	test_unsupported_style();
 	test_bad_counts();
 	test_missing_password();
+	test_error_text_kept();
 	printf("\n%s\n", failures ? "FAILURES" : "all ok");
 	return failures ? 1 : 0;
 }

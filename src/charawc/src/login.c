@@ -39,7 +39,10 @@ static struct {
 	char password[LOGIN_PASSWORD_MAX + 1];
 	size_t length;
 	char user[64];
-	char error[96];
+	char error[160];
+	/* The child's report: "ok status message\n", filled as it arrives. */
+	char report[320];
+	size_t report_length;
 	pid_t pid;
 	int fd;
 	struct wl_event_source *reader, *timer;
@@ -120,18 +123,40 @@ live_screen(void)
 	return login.screen;
 }
 
+/*
+ * The prompt is redrawn on every key, but almost none of it changes then.
+ * The darkened wallpaper, card and fixed labels are rendered once into
+ * login_base; each key only copies that and repaints the dots and the error
+ * line. Both surfaces are kept between draws, so typing does not allocate or
+ * lay out the whole screen again.
+ */
+static cairo_surface_t *login_base, *login_frame;
+static int login_base_width, login_base_height;
+static char login_base_font[96], login_base_prompt[128];
+static char login_base_user[64];
+
+static void
+login_forget_base(void)
+{
+	if (login_base)
+		cairo_surface_destroy(login_base);
+	login_base = NULL;
+	login_base_width = login_base_height = 0;
+	login_base_font[0] = login_base_prompt[0] = login_base_user[0] = '\0';
+}
+
 static void
 login_draw(void)
 {
 	struct screen *screen;
 	struct swc_rectangle area;
-	cairo_surface_t *surface;
 	cairo_t *cr;
 	int width, height, stride;
 	double card_w, card_h, card_x, card_y, inner_w, inner_x;
 	char dots[LOGIN_PASSWORD_MAX * 3 + 1];
 	char family[64] = "sans-serif", size[16] = "12";
 	char font[96];
+	const char *prompt = config.login.prompt ? config.login.prompt : "Password";
 
 	if (!login.pending || !(screen = live_screen()) || !screen->scr)
 		return;
@@ -141,57 +166,6 @@ login_draw(void)
 		return;
 	width = (int)area.width;
 	height = (int)area.height;
-
-	surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
-	if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
-		cairo_surface_destroy(surface);
-		return;
-	}
-	cr = cairo_create(surface);
-	if (cairo_status(cr) != CAIRO_STATUS_SUCCESS) {
-		cairo_destroy(cr);
-		cairo_surface_destroy(surface);
-		return;
-	}
-
-	/* Darken the wallpaper rather than covering it: the image is loaded
-	 * before the prompt and stays visible behind the card. */
-	cairo_set_source_rgba(cr, 0, 0, 0, 0.55);
-	cairo_paint(cr);
-
-	card_w = width < 500 ? width - 64.0 : 460.0;
-	card_h = height < 380 ? height - 64.0 : 300.0;
-	if (card_w < 200 || card_h < 180) {
-		/* Too small for a card: fill the screen with the prompt colour
-		 * so there is at least something legible. */
-		set_argb(cr, 0xff0c0c0e, 1.0);
-		cairo_paint(cr);
-		card_w = width;
-		card_h = height;
-		card_x = card_y = 0;
-	} else {
-		card_x = (width - card_w) / 2.0;
-		card_y = (height - card_h) / 2.0;
-		set_argb(cr, 0xff0c0c10, 0.94);
-		cairo_new_sub_path(cr);
-		cairo_arc(cr, card_x + card_w - 16, card_y + 16, 16, -M_PI / 2, 0);
-		cairo_arc(cr, card_x + card_w - 16, card_y + card_h - 16, 16, 0,
-		          M_PI / 2);
-		cairo_arc(cr, card_x + 16, card_y + card_h - 16, 16, M_PI / 2, M_PI);
-		cairo_arc(cr, card_x + 16, card_y + 16, 16, M_PI, 3 * M_PI / 2);
-		cairo_close_path(cr);
-		cairo_fill(cr);
-
-		/* A small accent rule at the top of the card. */
-		set_argb(cr, accent(), 0.9);
-		cairo_rectangle(cr, card_x + card_w / 2.0 - 24, card_y + 18, 48, 2);
-		cairo_fill(cr);
-	}
-
-	inner_x = card_x + 32;
-	inner_w = card_w - 64;
-	if (inner_w < 60)
-		inner_w = card_w - 16, inner_x = card_x + 8;
 
 	/* appearance.font is fontconfig syntax ("family:size=11"); Pango wants
 	 * "family size", so the two parts are taken apart here. */
@@ -216,18 +190,107 @@ login_draw(void)
 	}
 	snprintf(font, sizeof(font), "%s %s", family, size);
 
-	text_at(cr, inner_x, card_y + 34, inner_w, "charaWC", font, 0xffbe97c6,
-	        1.0, PANGO_ALIGN_CENTER);
-	{
-		char userfont[160];
-
-		snprintf(userfont, sizeof(userfont), "%s Bold %s", family, size);
-		text_at(cr, inner_x, card_y + 62, inner_w, login.user, userfont,
-		        0xffefe7f2, 1.0, PANGO_ALIGN_CENTER);
+	card_w = width < 500 ? width - 64.0 : 460.0;
+	card_h = height < 380 ? height - 64.0 : 300.0;
+	if (card_w < 200 || card_h < 180) {
+		card_w = width;
+		card_h = height;
+		card_x = card_y = 0;
+	} else {
+		card_x = (width - card_w) / 2.0;
+		card_y = (height - card_h) / 2.0;
 	}
-	text_at(cr, inner_x, card_y + 112, inner_w,
-	        config.login.prompt ? config.login.prompt : "Password", font,
-	        0xffbe97c6, 1.0, PANGO_ALIGN_CENTER);
+	inner_x = card_x + 32;
+	inner_w = card_w - 64;
+	if (inner_w < 60)
+		inner_w = card_w - 16, inner_x = card_x + 8;
+
+	if (!login_base || login_base_width != width || login_base_height != height ||
+	    strcmp(login_base_font, font) || strcmp(login_base_prompt, prompt) ||
+	    strcmp(login_base_user, login.user)) {
+		login_forget_base();
+		login_base = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+		if (cairo_surface_status(login_base) != CAIRO_STATUS_SUCCESS) {
+			login_forget_base();
+			return;
+		}
+		cr = cairo_create(login_base);
+		if (cairo_status(cr) != CAIRO_STATUS_SUCCESS) {
+			cairo_destroy(cr);
+			login_forget_base();
+			return;
+		}
+		login_base_width = width;
+		login_base_height = height;
+		snprintf(login_base_font, sizeof(login_base_font), "%s", font);
+		snprintf(login_base_prompt, sizeof(login_base_prompt), "%s", prompt);
+		snprintf(login_base_user, sizeof(login_base_user), "%s", login.user);
+
+		/* Darken the wallpaper rather than covering it: the image is
+		 * loaded before the prompt and stays visible behind the card. */
+		cairo_set_source_rgba(cr, 0, 0, 0, 0.55);
+		cairo_paint(cr);
+
+		if (card_w < 200 || card_h < 180) {
+			/* Too small for a card: fill the screen with the prompt
+			 * colour so there is at least something legible. */
+			set_argb(cr, 0xff0c0c0e, 1.0);
+			cairo_paint(cr);
+		} else {
+			set_argb(cr, 0xff0c0c10, 0.94);
+			cairo_new_sub_path(cr);
+			cairo_arc(cr, card_x + card_w - 16, card_y + 16, 16, -M_PI / 2, 0);
+			cairo_arc(cr, card_x + card_w - 16, card_y + card_h - 16, 16, 0,
+			          M_PI / 2);
+			cairo_arc(cr, card_x + 16, card_y + card_h - 16, 16, M_PI / 2, M_PI);
+			cairo_arc(cr, card_x + 16, card_y + 16, 16, M_PI, 3 * M_PI / 2);
+			cairo_close_path(cr);
+			cairo_fill(cr);
+
+			/* A small accent rule at the top of the card. */
+			set_argb(cr, accent(), 0.9);
+			cairo_rectangle(cr, card_x + card_w / 2.0 - 24, card_y + 18, 48, 2);
+			cairo_fill(cr);
+		}
+
+		text_at(cr, inner_x, card_y + 34, inner_w, "charaWC", font,
+		        0xffbe97c6, 1.0, PANGO_ALIGN_CENTER);
+		{
+			char userfont[160];
+
+			snprintf(userfont, sizeof(userfont), "%s Bold %s", family, size);
+			text_at(cr, inner_x, card_y + 62, inner_w, login.user, userfont,
+			        0xffefe7f2, 1.0, PANGO_ALIGN_CENTER);
+		}
+		text_at(cr, inner_x, card_y + 112, inner_w, prompt, font,
+		        0xffbe97c6, 1.0, PANGO_ALIGN_CENTER);
+		text_at(cr, inner_x, card_y + card_h - 46, inner_w,
+		        "Enter to log in", font, 0xff79707f, 1.0, PANGO_ALIGN_CENTER);
+		cairo_destroy(cr);
+	}
+
+	if (!login_frame ||
+	    cairo_image_surface_get_width(login_frame) != width ||
+	    cairo_image_surface_get_height(login_frame) != height) {
+		if (login_frame)
+			cairo_surface_destroy(login_frame);
+		login_frame = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width,
+		                                          height);
+		if (cairo_surface_status(login_frame) != CAIRO_STATUS_SUCCESS) {
+			cairo_surface_destroy(login_frame);
+			login_frame = NULL;
+			return;
+		}
+	}
+	cr = cairo_create(login_frame);
+	if (cairo_status(cr) != CAIRO_STATUS_SUCCESS) {
+		cairo_destroy(cr);
+		return;
+	}
+	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+	cairo_set_source_surface(cr, login_base, 0, 0);
+	cairo_paint(cr);
+	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 
 	dots[0] = '\0';
 	if (login.authenticating) {
@@ -248,18 +311,15 @@ login_draw(void)
 	if (*login.error)
 		text_at(cr, inner_x, card_y + 196, inner_w, login.error, font,
 		        0xffef6b73, 1.0, PANGO_ALIGN_CENTER);
-	text_at(cr, inner_x, card_y + card_h - 46, inner_w,
-	        "Enter to log in", font, 0xff79707f, 1.0, PANGO_ALIGN_CENTER);
 
-	stride = cairo_image_surface_get_stride(surface);
+	stride = cairo_image_surface_get_stride(login_frame);
 	if (!swc_overlay_image_show(screen->scr,
-	                            (const uint32_t *)cairo_image_surface_get_data(surface),
+	                            (const uint32_t *)cairo_image_surface_get_data(login_frame),
 	                            (uint32_t)width, (uint32_t)height,
 	                            (uint32_t)stride))
 		_wrn("login: couldn't draw the prompt");
 
 	cairo_destroy(cr);
-	cairo_surface_destroy(surface);
 }
 
 /* ------------------------------------------------------------- keyboard */
@@ -372,7 +432,8 @@ auth_child(int write_fd, const char *user, char *password)
 	struct pam_conv conversation = { chara_login_conversation, &credentials };
 	pam_handle_t *handle = NULL;
 	int auth;
-	char result;
+	char report[320];
+	int report_length;
 	sigset_t none;
 
 	/* inherited from the event loop, which handles these itself */
@@ -391,14 +452,29 @@ auth_child(int write_fd, const char *user, char *password)
 		auth = pam_acct_mgmt(handle, 0);
 	if (handle)
 		pam_end(handle, auth);
-	result = auth == PAM_SUCCESS ? '1' : '0';
 	memset(password, 0, LOGIN_PASSWORD_MAX + 1);
-	for (;;) {
-		ssize_t written = write(write_fd, &result, 1);
+	/* The status and the stack's own message travel back with the result,
+	 * so a rejection can be explained instead of guessed at. */
+	report_length = snprintf(report, sizeof(report), "%c %d %s\n",
+	                         auth == PAM_SUCCESS ? '1' : '0', auth,
+	                         credentials.error);
+	if (report_length > 0) {
+		size_t length = (size_t)report_length < sizeof(report)
+		                    ? (size_t)report_length : sizeof(report) - 1;
+		size_t done = 0;
 
-		if (written < 0 && errno == EINTR)
-			continue;
-		break;
+		while (done < length) {
+			ssize_t written = write(write_fd, report + done, length - done);
+
+			if (written < 0) {
+				if (errno == EINTR)
+					continue;
+				break;
+			}
+			if (!written)
+				break;
+			done += (size_t)written;
+		}
 	}
 	close(write_fd);
 	_exit(0);
@@ -449,26 +525,68 @@ login_passed(void)
 		login.on_pass();
 }
 
-static int
-auth_ready(int fd, uint32_t mask, void *data)
+/* Turn the child's report into the line shown under the password dots. */
+static void
+auth_report_failed(void)
 {
-	char result = 0;
-	ssize_t n;
+	char code = '0';
+	int status = PAM_SYSTEM_ERR;
+	const char *message = login.report;
 
-	(void)fd, (void)mask, (void)data;
-	n = read(login.fd, &result, 1);
-	auth_teardown();
-	login.authenticating = false;
-	if (n == 1 && result == '1') {
-		login_passed();
-		return 0;
+	if (sscanf(login.report, "%c %d", &code, &status) == 2) {
+		message = strchr(login.report, ' ');
+		if (message && (message = strchr(message + 1, ' '))) {
+			++message;
+		} else {
+			message = "";
+		}
+	} else {
+		message = "";
 	}
+	/* The module's own words are the useful part; pam_strerror() only
+	 * restates the status code when the stack said nothing. */
+	if (!*message)
+		message = pam_strerror(NULL, status);
+	if (!message || !*message)
+		message = "Authentication failed";
+	_wrn("login: PAM %s (status %d): %s",
+	     code == '1' ? "succeeded" : "rejected", status, message);
+	snprintf(login.error, sizeof(login.error), "%s", message);
 	login.failed = true;
-	snprintf(login.error, sizeof(login.error),
-	         "Authentication failed");
 	login.password[0] = '\0';
 	login.length = 0;
 	login_draw();
+}
+
+static int
+auth_ready(int fd, uint32_t mask, void *data)
+{
+	ssize_t n;
+
+	(void)fd, (void)mask, (void)data;
+	while (login.report_length < sizeof(login.report) - 1) {
+		size_t room = sizeof(login.report) - 1 - login.report_length;
+
+		n = read(login.fd, login.report + login.report_length, room);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (!n)
+			break;
+		login.report_length += (size_t)n;
+		if (memchr(login.report, '\n', login.report_length))
+			break;
+	}
+	login.report[login.report_length] = '\0';
+	auth_teardown();
+	login.authenticating = false;
+	if (login.report_length && login.report[0] == '1') {
+		login_passed();
+		return 0;
+	}
+	auth_report_failed();
 	return 0;
 }
 
@@ -524,6 +642,8 @@ login_submit(void)
 	close(fds[1]);
 	login.pid = pid;
 	login.fd = fds[0];
+	login.report_length = 0;
+	login.report[0] = '\0';
 	login.authenticating = true;
 	login.error[0] = '\0';
 	login.failed = false;

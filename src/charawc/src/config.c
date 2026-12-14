@@ -890,6 +890,33 @@ parse_tiling(lua_State *L, struct config *cfg, int index)
 	}
 }
 
+/* ---------------------------------------------------------------- input */
+
+static void
+parse_input(lua_State *L, struct config *cfg, int index)
+{
+	index = lua_absindex(L, index);
+	FIELDS(L, index, "input", "scroll_factor", "swipe_fingers",
+	       "swipe_threshold");
+
+	if (field(L, index, "scroll_factor")) {
+		/* A percentage, so the file stays integer-only. */
+		cfg->input.scroll_factor =
+		    (double)integer(L, -1, "input.scroll_factor", 5, 2000) / 100.0;
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "swipe_fingers")) {
+		cfg->input.swipe_fingers =
+		    (unsigned)integer(L, -1, "input.swipe_fingers", 0, 5);
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "swipe_threshold")) {
+		cfg->input.swipe_threshold =
+		    integer(L, -1, "input.swipe_threshold", 10, 4000);
+		lua_pop(L, 1);
+	}
+}
+
 /* ---------------------------------------------------------------- login */
 
 static void
@@ -1362,7 +1389,7 @@ parse(lua_State *L)
 	int root = lua_gettop(L);
 	FIELDS(L, root, "config", "mod", "raise_on_hover",
 	       "fullscreen_follows_client", "appearance", "bar", "tiling", "overview",
-	       "bindings", "rules", "exec_once", "exec", "monitors", "env",
+	       "input", "bindings", "rules", "exec_once", "exec", "monitors", "env",
 	       "login");
 
 	if (field(L, root, "mod")) {
@@ -1384,6 +1411,7 @@ parse(lua_State *L)
 	if (field(L, root, "bar")) { parse_bar(L, cfg, -1); lua_pop(L, 1); }
 	if (field(L, root, "overview")) { parse_overview(L, cfg, -1); lua_pop(L, 1); }
 	if (field(L, root, "tiling")) { parse_tiling(L, cfg, -1); lua_pop(L, 1); }
+	if (field(L, root, "input")) { parse_input(L, cfg, -1); lua_pop(L, 1); }
 	if (field(L, root, "bindings")) {
 		int t = lua_gettop(L), n = array(L, t, "bindings", 4096);
 		for (int i = 1; i <= n; ++i) {
@@ -1462,6 +1490,11 @@ chara_config_init(struct config *cfg)
 		.insert = TILE_INSERT_AFTER_FOCUS,
 		.focus_follows_relayout = false,
 		.drag_swaps = true,
+	};
+	cfg->input = (struct input_config){
+		.scroll_factor = 0.5,
+		.swipe_fingers = 3,
+		.swipe_threshold = 90,
 	};
 	cfg->login = (struct login_config){
 		/* Off by default: an upgrade must not leave a session stranded
@@ -1770,6 +1803,15 @@ static const char config_example[] =
 	"		gaps = { inner = 8, outer = 30 },\n"
 	"		include_minimized = true, labels = true,\n"
 	"	},\n"
+	"	input = {\n"
+	"		-- Wheel and touchpad speed: 100 is libinput's own, 50 is half.\n"
+	"		scroll_factor = 50,\n"
+	"		-- Fingers a swipe needs (0 turns swipes off), and the pixels a\n"
+	"		-- vertical swipe must travel before it changes workspace.\n"
+	"		swipe_fingers = 3,\n"
+	"		swipe_threshold = 90,\n"
+	"	},\n"
+	"\n"
 	"	bindings = {\n"
 	"		{ key = \"mod+Return\", spawn = { \"foot\" } },\n"
 	"		{ key = \"mod+q\", action = \"close\" },\n"

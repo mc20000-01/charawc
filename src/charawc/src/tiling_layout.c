@@ -621,15 +621,65 @@ tile_scroll_reveal(struct tile_ws *ws, struct tile_item *items, unsigned n,
 	max = content - (int64_t)viewport;
 	if (max < 0)
 		max = 0;
-	if (left < offset)
+	/*
+	 * A column that fits is centred: that is where the eye expects the
+	 * focused window to be, and it leaves both neighbours partly visible
+	 * so the direction each swipe goes is obvious. Near the ends of the
+	 * content there is nothing to centre against, so the clamp below keeps
+	 * the column in the viewport instead. A column wider than the viewport
+	 * cannot be shown whole; its left edge is the useful part.
+	 */
+	if ((int64_t)widths[i] <= (int64_t)viewport)
+		offset = left - (int64_t)(viewport - widths[i]) / 2;
+	else
 		offset = left;
-	if (right > offset + viewport)
-		offset = right - viewport;
+	if (left < ws->scroll && right > (int64_t)ws->scroll + viewport)
+		offset = ws->scroll;
 	if (offset < 0)
 		offset = 0;
 	if (offset > max)
 		offset = max;
 	ws->scroll = (int32_t)offset;
+}
+
+/*
+ * Settle between columns: move the view to the column nearest its centre.
+ * Used when a gesture ends, so the content never stops halfway through a
+ * column and leaves everything at the edges cut off.
+ */
+bool
+tile_scroll_snap(struct tile_ws *ws, struct tile_item *items, unsigned n,
+                  struct swc_rectangle area, int32_t inner, int32_t outer)
+{
+	struct swc_rectangle inner_area = shrink(area, outer);
+	int32_t widths[TILE_MAX_WINDOWS];
+	int32_t viewport = (int32_t)inner_area.width;
+	int64_t left = 0, centre, best_distance = 0;
+	int32_t before, best = -1;
+
+	if (!ws || ws->layout != TILE_SCROLLING || !n ||
+	    n > TILE_MAX_WINDOWS || viewport <= 0)
+		return false;
+	if (inner < 0)
+		inner = 0;
+	scrolling_content(ws, items, n, viewport, inner, widths);
+	centre = (int64_t)ws->scroll + viewport / 2;
+	for (unsigned i = 0; i < n; ++i) {
+		int64_t distance = left + widths[i] / 2 - centre;
+
+		if (distance < 0)
+			distance = -distance;
+		if (best < 0 || distance < best_distance) {
+			best = (int32_t)i;
+			best_distance = distance;
+		}
+		left += widths[i] + inner;
+	}
+	if (best < 0)
+		return false;
+	before = ws->scroll;
+	tile_scroll_reveal(ws, items, n, area, inner, outer, (unsigned)best);
+	return ws->scroll != before;
 }
 
 /* ----------------------------------------------------------- arrange */

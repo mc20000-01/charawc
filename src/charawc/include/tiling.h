@@ -146,8 +146,9 @@ void tile_equalize(struct tile_ws *, struct tile_item *, unsigned n);
  * Scrolling. Both do nothing unless the workspace is on TILE_SCROLLING.
  *
  * tile_scroll() moves the view by delta pixels, clamped so the content cannot
- * be scrolled off either end. tile_scroll_reveal() moves it just far enough to
- * show item i whole, which is what focusing a window wants.
+ * be scrolled off either end. tile_scroll_reveal() moves it to show item i
+ * whole, centred when it fits, which is what focusing a window wants.
+ * tile_scroll_snap() settles the view on the column nearest its centre.
  */
 void tile_scroll(struct tile_ws *, struct tile_item *, unsigned n,
                  struct swc_rectangle area, int32_t inner, int32_t outer,
@@ -155,6 +156,8 @@ void tile_scroll(struct tile_ws *, struct tile_item *, unsigned n,
 void tile_scroll_reveal(struct tile_ws *, struct tile_item *, unsigned n,
                         struct swc_rectangle area, int32_t inner, int32_t outer,
                         unsigned i);
+bool tile_scroll_snap(struct tile_ws *, struct tile_item *, unsigned n,
+                      struct swc_rectangle area, int32_t inner, int32_t outer);
 
 const char *tile_layout_name(enum tile_layout);
 bool tile_layout_parse(const char *, enum tile_layout *);
