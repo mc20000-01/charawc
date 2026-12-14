@@ -157,8 +157,8 @@ test_exact_without_gaps(void)
 	for (unsigned layout = 0; layout < TILE_LAYOUT_LAST && ok; ++layout) {
 		struct tile_ws ws = ws_of((enum tile_layout)layout);
 
-		if (layout == TILE_MONOCLE)
-			continue;   /* monocle stacks on purpose; see its own test */
+		if (layout == TILE_MONOCLE || layout == TILE_SCROLLING)
+			continue;   /* monocle stacks; scrolling shows a window on wider content */
 		for (unsigned a = 0; a < sizeof(areas) / sizeof(*areas) && ok; ++a) {
 			for (unsigned n = 1; n <= 17 && ok; ++n) {
 				for (unsigned nm = 1; nm <= 3 && ok; ++nm) {
@@ -186,7 +186,7 @@ test_exact_with_uneven_weights(void)
 	for (unsigned layout = 0; layout < TILE_LAYOUT_LAST && ok; ++layout) {
 		struct tile_ws ws = ws_of((enum tile_layout)layout);
 
-		if (layout == TILE_MONOCLE)
+		if (layout == TILE_MONOCLE || layout == TILE_SCROLLING)
 			continue;
 		for (unsigned n = 2; n <= 13 && ok; ++n) {
 			reset(n);
@@ -214,6 +214,10 @@ test_gaps_stay_inside(void)
 	for (unsigned layout = 0; layout < TILE_LAYOUT_LAST && ok; ++layout) {
 		struct tile_ws ws = ws_of((enum tile_layout)layout);
 
+		/* Scrolling content is only as wide as it is; it is not meant to
+		 * reach the far edge, so the bounding box below does not apply. */
+		if (layout == TILE_SCROLLING)
+			continue;
 		for (unsigned n = 1; n <= 13 && ok; ++n) {
 			struct swc_rectangle inner = { area.x + 10, area.y + 10,
 			                               area.width - 20, area.height - 20 };
@@ -379,6 +383,83 @@ test_monocle(void)
 	check("and nothing is anyone's neighbour there",
 	      tile_neighbour(items, 5, 0, TILE_RIGHT) < 0 &&
 	      tile_neighbour(items, 5, 2, TILE_DOWN) < 0);
+}
+
+static void
+test_scrolling(void)
+{
+	struct swc_rectangle area = { 0, 0, 1000, 600 };
+	struct tile_ws ws = ws_of(TILE_SCROLLING);
+
+	/* Niri's default: a column is half the viewport, and the content grows
+	 * past it rather than being squeezed to fit. */
+	reset(3);
+	tile_arrange(&ws, items, 3, area, 0, 0);
+	check("each scrolling column gets the configured share",
+	      items[0].rect.width == 500 && items[0].rect.x == 0 &&
+	      items[1].rect.x == 500 && items[2].rect.x == 1000 &&
+	      items[0].rect.height == 600);
+
+	tile_scroll_reveal(&ws, items, 3, area, 0, 0, 2);
+	tile_arrange(&ws, items, 3, area, 0, 0);
+	check("revealing the last column scrolls it into view",
+	      ws.scroll == 500 && items[2].rect.x == 500 &&
+	      items[1].rect.x == 0);
+
+	tile_scroll(&ws, items, 3, area, 0, 0, -100);
+	tile_arrange(&ws, items, 3, area, 0, 0);
+	check("and the view can be scrolled back by hand",
+	      ws.scroll == 400 && items[2].rect.x == 600);
+	tile_scroll(&ws, items, 3, area, 0, 0, 100000);
+	check("scrolling stops at the end of the content", ws.scroll == 500);
+	tile_scroll_reveal(&ws, items, 3, area, 0, 0, 0);
+	check("first column back to the left edge", ws.scroll == 0);
+
+	/* Fewer columns than fit: left aligned, and nothing to scroll. */
+	reset(1);
+	tile_arrange(&ws, items, 1, area, 0, 0);
+	check("one column keeps its width rather than filling the screen",
+	      items[0].rect.width == 500 && items[0].rect.x == 0);
+	tile_scroll(&ws, items, 1, area, 0, 0, 200);
+	check("and there is nowhere to scroll", ws.scroll == 0);
+
+	/* Gaps sit outside the columns and between them. */
+	reset(3);
+	tile_arrange(&ws, items, 3, area, 6, 10);
+	check("outer and inner gaps apply to the columns",
+	      items[0].rect.x == 10 && items[0].rect.width == 490 &&
+	      items[1].rect.x == 506 && items[2].rect.x == 1002);
+
+	/* Resizing a fence moves one column and its neighbour, nothing else. */
+	reset(2);
+	tile_arrange(&ws, items, 2, area, 0, 0);
+	check("a horizontal fence can be dragged",
+	      tile_resize(&ws, items, 2, 0, TILE_RIGHT, 100, area, 0, 0));
+	tile_arrange(&ws, items, 2, area, 0, 0);
+	check("by exactly the pixels asked for",
+	      items[0].rect.width == 600 && items[1].rect.width == 400 &&
+	      items[1].rect.x == 600);
+	check("there is no fence outside the first or last column",
+	      !tile_resize(&ws, items, 2, 0, TILE_LEFT, 40, area, 0, 0) &&
+	      !tile_resize(&ws, items, 2, 1, TILE_RIGHT, 40, area, 0, 0));
+	check("and columns are not resized vertically",
+	      !tile_resize(&ws, items, 2, 0, TILE_DOWN, 40, area, 0, 0));
+
+	/* The column share is configurable, and follows the weights a window
+	 * already carries from another layout. */
+	ws.column_ratio = 0.75;
+	reset(2);
+	items[0].main = 0.5;
+	tile_arrange(&ws, items, 2, area, 0, 0);
+	check("a wider ratio and a saved weight both count",
+	      items[0].rect.width == 375 && items[1].rect.width == 750);
+
+	/* The scroll helpers do nothing to the other layouts. */
+	ws = ws_of(TILE_COLUMNS);
+	ws.scroll = 0;
+	tile_scroll(&ws, items, 2, area, 0, 0, 100);
+	tile_scroll_reveal(&ws, items, 2, area, 0, 0, 1);
+	check("scrolling is not something the fixed layouts do", ws.scroll == 0);
 }
 
 /* -------------------------------------------------------- neighbours */
@@ -621,6 +702,8 @@ test_names(void)
 	check("and an unknown one is refused",
 	      !tile_layout_parse("spiral", &layout) &&
 	      !tile_side_parse("sideways", &side) && !tile_layout_parse(NULL, &layout));
+	check("niri is accepted as another name for scrolling",
+	      tile_layout_parse("niri", &layout) && layout == TILE_SCROLLING);
 }
 
 /* -------------------------------------------------------------- fuzz */
@@ -646,7 +729,9 @@ test_fuzz(void)
 	bool ok = true;
 
 	for (unsigned round = 0; round < 4000 && ok; ++round) {
-		struct tile_ws ws = ws_of((enum tile_layout)rnd(TILE_LAYOUT_LAST));
+		struct tile_ws ws = ws_of((enum tile_layout)rnd(TILE_LAYOUT_LAST - 1));
+		/* Scrolling is checked by its own test: its content intentionally
+		 * leaves the area when there is more of it than fits. */
 		struct swc_rectangle area = { (int32_t)rnd(200) - 100,
 		                              (int32_t)rnd(200) - 100,
 		                              200 + rnd(1800), 200 + rnd(1000) };
@@ -737,6 +822,7 @@ main(void)
 	test_master();
 	test_grid();
 	test_monocle();
+	test_scrolling();
 	test_neighbours();
 	test_resize_columns();
 	test_resize_respects_minimums();

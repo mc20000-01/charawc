@@ -33,7 +33,7 @@ enum cmd {
 	cmd_tile_resize_left, cmd_tile_resize_right,
 	cmd_tile_resize_up, cmd_tile_resize_down,
 	cmd_tile_master, cmd_tile_columns, cmd_tile_rows,
-	cmd_tile_grid, cmd_tile_monocle,
+	cmd_tile_grid, cmd_tile_monocle, cmd_tile_scrolling,
 	cmd_tile_layout_next, cmd_tile_layout_prev,
 	cmd_tile_master_count, cmd_tile_master_ratio,
 	/*
@@ -47,7 +47,7 @@ enum cmd {
 	cmd_get_screen_geometry, cmd_get_cursor_position,
 	cmd_list_windows, cmd_list_monitors,
 	/* session */
-	cmd_reload, cmd_restart, cmd_quit,
+	cmd_reload, cmd_restart, cmd_lock, cmd_quit,
 	cmd_last
 };
 

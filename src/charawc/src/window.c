@@ -5,6 +5,7 @@
 #include <linux/input-event-codes.h>
 
 #include "config.h"
+#include "login.h"
 #include "session.h"
 
 static const struct swc_window_handler win_handler;
@@ -199,6 +200,9 @@ void
 chara_focus(struct client *c)
 {
 	focus_common(c, true);
+	/* On a scrolling workspace the columns can be wider than the screen, so
+	 * focusing one that is off to the side has to bring it into view. */
+	chara_tiling_reveal(c);
 }
 
 void
@@ -947,6 +951,14 @@ chara_new_window(struct swc_window *win)
 	 * about it. */
 	if (!c->tile_ruled && chara_tiling_ws_enabled(s, c->ws))
 		chara_tiling_set(c, true);
+	/* Before login nothing client-owned may be on screen; the window is kept
+	 * and shown when the prompt is passed. */
+	if (chara_login_pending()) {
+		c->hidden = true;
+		chara_login_hold_window(c);
+		chara_sync_windows();
+		return;
+	}
 	swc_window_show(win);
 	chara_focus(c);
 	chara_session_apply(c);
@@ -1175,11 +1187,42 @@ resize_handler(void *data, uint32_t time, uint32_t value, uint32_t state)
 	swc_window_begin_resize(c->win, SWC_WINDOW_EDGE_AUTO);
 }
 
+/* 0 is wl_pointer_axis's vertical scroll, the one a desktop scrolls with. */
+#define CHARA_AXIS_VERTICAL 0
+
+/*
+ * The wheel on a scrolling workspace moves the columns sideways instead of
+ * going to the client underneath. Everywhere else the event is forwarded
+ * untouched, so applications keep their own scrolling.
+ */
+static void
+wheel_handler(void *data, uint32_t time, uint32_t axis, int32_t value120)
+{
+	struct screen *s = NULL;
+	int32_t x, y;
+
+	(void)data;
+	if (swc_cursor_position(&x, &y))
+		s = chara_screen_at(x / 256, y / 256);
+	if (s && s->ws >= 1 && s->ws <= CHARA_WORKSPACES &&
+	    s->tiles[s->ws].layout == TILE_SCROLLING) {
+		/* One notch (120 units) moves 60 pixels, a comfortable half
+		 * column at the default width. */
+		int32_t pixels = (int32_t)(((int64_t)value120 * 60) / 120);
+
+		if (!pixels)
+			pixels = value120 > 0 ? 1 : -1;
+		chara_tiling_scroll(s, pixels);
+		return;
+	}
+	swc_pointer_send_axis(time, axis, value120);
+}
+
 void
 chara_bind_mouse(uint32_t mod)
 {
 	static uint32_t bound;
-	static bool have_bound;
+	static bool have_bound, have_wheel;
 
 	/* swc_add_binding only ever appends, so the pair installed by the last
 	 * call has to go first. Without that a reload leaves another pair behind
@@ -1198,6 +1241,12 @@ chara_bind_mouse(uint32_t mod)
 	swc_add_binding(SWC_BINDING_BUTTON, mod, BTN_RIGHT, resize_handler, NULL);
 	bound = mod;
 	have_bound = true;
+	/* Independent of the modifier, and installed once: adding it again on
+	 * every reload would leave the old handlers behind. */
+	if (!have_wheel) {
+		swc_add_axis_binding(0, CHARA_AXIS_VERTICAL, wheel_handler, NULL);
+		have_wheel = true;
+	}
 }
 
 /* --------------------------------------------------------------- actions */

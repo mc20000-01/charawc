@@ -8,7 +8,7 @@ VERSION    ?= 0.1.0
 # PNG=0 builds without libspng. Wallpaper images are then unavailable and
 # appearance.wallpaper.background is used on its own.
 PNG        ?= 1
-PKGS        = swc xcursor xkbcommon x11 $(LUA_PKG)
+PKGS        = swc xcursor xkbcommon x11 cairo pangocairo pam $(LUA_PKG)
 ifeq ($(PNG),0)
 CPPFLAGS   += -DCHARA_NO_PNG
 else
@@ -29,8 +29,8 @@ LDFLAGS    += $(EXTRA_LDFLAGS)
 
 SRC   = src/charawc.c src/window.c src/border.c src/ipc.c \
         src/config.c src/bindings.c src/startup.c src/session.c src/wallpaper.c \
-        src/log.c src/tiling.c src/tiling_layout.c src/overview.c \
-        src/overview_layout.c
+        src/genconfig.c src/login.c src/login_pam.c src/log.c src/tiling.c src/tiling_layout.c \
+        src/overview.c src/overview_layout.c
 HDR   = $(wildcard include/*.h)
 SWC_HDR = $(wildcard $(shell $(PKG_CONFIG) --variable=includedir swc)/swc.h)
 SWC_LIB = $(wildcard $(shell $(PKG_CONFIG) --variable=libdir swc)/libswc.so)
@@ -71,7 +71,7 @@ charactl: src/charactl.c Makefile .build-config
 # The unit tests link the real window manager sources against stubs, so they
 # run without a compositor, a session or a graphics card.
 TESTS = test/focus_test test/tiling_test test/overview_test \
-        test/config_lua_test test/session_test
+        test/config_lua_test test/session_test test/login_pam_test
 test: $(TESTS)
 	@for t in $(TESTS); do echo "== $$t"; $$t || exit 1; done
 
@@ -100,6 +100,13 @@ test/session_test: test/session_test.c src/session.c $(HDR) Makefile
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) \
 	  -Wl,-rpath,$(shell $(PKG_CONFIG) --variable=libdir swc) \
 	  -o $@ test/session_test.c src/session.c $(LDLIBS)
+
+# The PAM conversation is a standalone unit, so its replies can be checked
+# without a screen, a compositor or a real PAM stack.
+test/login_pam_test: test/login_pam_test.c src/login_pam.c include/login_pam.h Makefile
+	$(CC) $(CFLAGS) -Iinclude $(shell $(PKG_CONFIG) --cflags pam) \
+	  $(LDFLAGS) -o $@ test/login_pam_test.c src/login_pam.c \
+	  $(shell $(PKG_CONFIG) --libs pam)
 
 clean:
 	rm -f charawc charactl .png-* .build-config .build-config.next $(TESTS)

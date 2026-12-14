@@ -10,6 +10,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include "config.h"
+#include "login.h"
 
 static struct wl_list bindings = { &bindings, &bindings };
 
@@ -138,6 +139,12 @@ binding_handler(void *data, uint32_t time, uint32_t value, uint32_t state)
 	if (state != WL_KEYBOARD_KEY_STATE_PRESSED)
 		return;
 	struct binding *binding = data;
+	/* While the built-in prompt is up, the only binding that may run is
+	 * quit. swc's input mode already consumes the keyboard over the prompt;
+	 * this is the backstop for when the pointer has left that monitor. */
+	if (chara_login_pending() &&
+	    (binding->argv || binding->action.command != cmd_quit))
+		return;
 	if (binding->argv)
 		chara_spawn(binding->argv);
 	else

@@ -12,8 +12,9 @@ decor_create(void)
 		return NULL;
 
 	d->fontname = strdup("Sarasa Mono J Nerd Font:size=10");
-	if (!d->fontname) {
-		free(d);
+	d->fallback_font = strdup("Symbols Nerd Font Mono");
+	if (!d->fontname || !d->fallback_font) {
+		decor_destroy(d);
 		return NULL;
 	}
 	d->edge = SWC_DECOR_EDGE_TOP;
@@ -40,6 +41,7 @@ decor_destroy(struct decor *d)
 	if (!d)
 		return;
 	free(d->fontname);
+	free(d->fallback_font);
 	free(d);
 }
 
@@ -199,6 +201,7 @@ chara_decorate(struct client *c, bool focused)
 			.offset_x = bar ? 0 : d->offset_x,
 			.offset_y = bar ? 0 : d->offset_y,
 			.font = d->fontname,
+			.fallback_font = d->fallback_font,
 		},
 		.titlebar = d->titlebar,
 	};

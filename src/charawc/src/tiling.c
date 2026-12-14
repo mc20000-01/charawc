@@ -32,6 +32,14 @@ static struct wl_event_loop *event_loop;
 static bool arrange_queued;
 
 /*
+ * A window that has just been focused on a scrolling workspace, if its column
+ * needs to come into view. The scroll is applied in build_plan, which has the
+ * column widths; doing it at the focus change instead would mean working them
+ * out twice.
+ */
+static uint32_t reveal_id;
+
+/*
  * Arranging slides windows about under a pointer that has not moved, and the
  * enter events that follow are not the user pointing at anything. Remember
  * where the pointer was when the layout last moved something; an enter from
@@ -219,6 +227,16 @@ build_plan(struct screen *s, uint8_t ws, struct plan *p)
 	p->outer = config.tiling.outer_gap;
 	if (config.tiling.smart_gaps && p->n == 1)
 		p->inner = p->outer = 0;
+	if (reveal_id && s->tiles[ws].layout == TILE_SCROLLING) {
+		for (unsigned i = 0; i < p->n; ++i) {
+			if (p->clients[i]->id != reveal_id)
+				continue;
+			tile_scroll_reveal(&s->tiles[ws], p->items, p->n, p->area,
+			                   p->inner, p->outer, i);
+			reveal_id = 0;
+			break;
+		}
+	}
 	tile_arrange(&s->tiles[ws], p->items, p->n, p->area, p->inner, p->outer);
 	return true;
 }
@@ -902,6 +920,12 @@ chara_tiling_set_layout(struct screen *s, uint8_t ws, enum tile_layout layout)
 	if (!t || layout >= TILE_LAYOUT_LAST || t->layout == layout)
 		return;
 	t->layout = layout;
+	/* Switching a workspace to scrolling must not hide the window the user
+	 * was looking at; the columns are wider than the viewport, and the
+	 * focused one may not be the first. */
+	if (layout == TILE_SCROLLING && wm.cur && wm.cur->scr == s &&
+	    wm.cur->ws == ws)
+		chara_tiling_reveal(wm.cur);
 	chara_tiling_dirty(s, ws);
 }
 
@@ -962,6 +986,33 @@ chara_tiling_master_ratio(struct screen *s, uint8_t ws, int32_t percent)
 }
 
 void
+chara_tiling_reveal(const struct client *c)
+{
+	if (!c || !c->tiled || !c->scr || c->hidden || c->minimized)
+		return;
+	if (c->ws < 1 || c->ws > CHARA_WORKSPACES ||
+	    c->scr->tiles[c->ws].layout != TILE_SCROLLING)
+		return;
+	reveal_id = c->id;
+	chara_tiling_dirty_client(c);
+}
+
+void
+chara_tiling_scroll(struct screen *s, int32_t pixels)
+{
+	struct plan p;
+
+	if (!s || !pixels || s->ws < 1 || s->ws > CHARA_WORKSPACES ||
+	    s->tiles[s->ws].layout != TILE_SCROLLING)
+		return;
+	if (!build_plan(s, s->ws, &p))
+		return;
+	tile_scroll(&s->tiles[s->ws], p.items, p.n, p.area, p.inner, p.outer,
+	            pixels);
+	chara_tiling_dirty(s, s->ws);
+}
+
+void
 chara_tiling_equalize(struct screen *s, uint8_t ws)
 {
 	struct client *members[TILE_MAX_WINDOWS];
@@ -992,6 +1043,8 @@ chara_tiling_ws_reset(struct screen *s)
 		s->tiles[ws].master_side = config.tiling.master_side;
 		s->tiles[ws].master_ratio = config.tiling.master_ratio;
 		s->tiles[ws].master_count = config.tiling.master_count;
+		s->tiles[ws].column_ratio = config.tiling.column_ratio;
+		s->tiles[ws].scroll = 0;
 		s->tile_dirty[ws] = false;
 	}
 }

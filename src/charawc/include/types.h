@@ -47,6 +47,9 @@ struct client {
 	unsigned ordinal;                  /* nth window using that name */
 
 	bool visible, hidden, fullscreen, maximized, titlebar, movable, resizable;
+	/* Hidden because the built-in login screen is up, and to be shown once
+	 * it has been passed. Kept apart from `hidden` so that state survives. */
+	bool hidden_by_login;
 	bool placing; /* suppress synchronous geometry callbacks during placement */
 	bool pinned; /* kept above the other windows */
 	bool session_restored; /* a restart record has already been applied */
@@ -108,6 +111,8 @@ struct decor {
 	uint32_t padding;
 	int32_t  offset_x, offset_y;
 	char     *fontname;
+	/* Family supplying glyphs the title font lacks, such as Nerd Font icons. */
+	char     *fallback_font;
 };
 
 struct rule {

@@ -14,6 +14,8 @@
 #include <X11/Xcursor/Xcursor.h>
 
 #include "config.h"
+#include "genconfig.h"
+#include "login.h"
 #include "session.h"
 
 struct wm wm;
@@ -28,6 +30,9 @@ static bool wallpaper_queued;
 static struct wl_event_source *reload_source;
 static struct wl_event_source *restart_source;
 static bool restart_queued;
+/* Whether the session snapshot being restored came from a binary that could
+ * not hand its clients over. */
+static bool restore_legacy;
 /* The running process's argv[0], and the listening socket inherited by a
  * restart. Both survive exec; the display object itself does not. */
 static const char *argv0;
@@ -787,6 +792,9 @@ on_scr_destroy(void *data)
 	 * that is not showing here. */
 	if (wm.cur && !wm.cur->visible && wm.scr)
 		chara_focus(chara_first_on(wm.scr));
+	/* The login prompt was on that monitor; put it on the one that is left. */
+	if (chara_login_pending())
+		chara_login_resume();
 	if (name)
 		_inf("monitor %s: removed", name);
 }
@@ -859,9 +867,17 @@ on_workspace_activate(struct swc_screen *scr, uint32_t ws)
 		chara_ws_go_to(s, (uint8_t)ws);
 }
 
+/* Back on this VT: a login prompt that is up takes the keyboard again. */
+static void
+on_activate(void)
+{
+	chara_login_resume();
+}
+
 static const struct swc_manager manager = {
 	.new_screen = chara_new_screen,
 	.new_window = chara_new_window,
+	.activate = on_activate,
 	.workspace_activate = on_workspace_activate,
 	.authorize_input_method = chara_input_method_authorized,
 };
@@ -876,6 +892,12 @@ reload_now(void *data)
 	struct swc_binding_batch *batch;
 
 	reload_queued = false;
+	/* Reload installs key bindings and exec commands; neither may run behind
+	 * the login prompt. */
+	if (chara_login_pending()) {
+		_inf("reload: ignored until the login prompt has been passed");
+		return 0;
+	}
 	if (!chara_config_init(&next)) {
 		_wrn("reload: out of memory");
 		return 0;
@@ -1081,6 +1103,7 @@ on_signal(int number, void *data)
 static void
 cleanup(void)
 {
+	chara_login_finish();
 	chara_overview_cancel();
 	if (bar_pid > 0)
 		signal_bar(SIGTERM);
@@ -1132,14 +1155,49 @@ setup(void)
 	signal(SIGPIPE, SIG_IGN);
 }
 
+/*
+ * Everything the user's session consists of, once it is allowed to start.
+ * Nothing in here -- bindings that spawn programs, the bar, the notification
+ * daemon, exec_once/exec, restored clients -- runs before the login prompt (if
+ * one is configured) has been passed.
+ */
+static void
+start_session(void)
+{
+	if (!chara_config_bindings(&config))
+		_wrn("some key bindings could not be installed");
+	chara_bind_mouse(config.values.mod);
+
+	update_bar(config.bar.enabled, false);
+	update_notif();
+	/* Services and applications from the previous process may still be
+	 * running. Skip those, and start the ones that exited on disconnect. */
+	const char *state = getenv(CHARA_RESTART_STATE);
+	if (getenv(CHARA_RESTARTED)) {
+		bool restored = state && *state &&
+		    chara_startup_restore(&config, state);
+		unsetenv(CHARA_RESTARTED);
+		unsetenv(CHARA_RESTART_STATE);
+		if (!restored)
+			chara_config_skip_start(&config);
+	}
+	if (restore_legacy && chara_session_active())
+		chara_config_skip_start(&config);
+	chara_config_start(&config);
+	chara_session_relaunch();
+}
+
 static void
 usage(FILE *out, const char *name)
 {
-	fprintf(out, "usage: %s [-c config.lua] [-C] [-W] [-h]\n"
+	fprintf(out, "usage: %s [-c config.lua] [-C] [-W] [-G] [-h]\n"
 	             "  -c  configuration file (default ~/.config/charawc/config.lua)\n"
 	             "  -C  check the configuration and exit\n"
 	             "  -W, --write-config  write the starter configuration if there\n"
-	             "      is none, then exit; an existing file is left alone\n", name);
+	             "      is none, then exit; an existing file is left alone\n"
+	             "  -G, --gen-config  write a starter configuration for this\n"
+	             "      machine (connected monitors and an installed terminal),\n"
+	             "      then exit; an existing file is left alone\n", name);
 }
 
 int
@@ -1147,14 +1205,15 @@ main(int argc, char **argv)
 {
 	static const struct option long_options[] = {
 		{ "write-config", no_argument, NULL, 'W' },
+		{ "gen-config", no_argument, NULL, 'G' },
 		{ "help", no_argument, NULL, 'h' },
 		{ NULL, 0, NULL, 0 },
 	};
-	bool check_only = false, write_only = false;
+	bool check_only = false, write_only = false, gen_only = false;
 	int option;
 
 	argv0 = argv[0];
-	while ((option = getopt_long(argc, argv, "c:ChW", long_options, NULL)) != -1) {
+	while ((option = getopt_long(argc, argv, "c:ChWG", long_options, NULL)) != -1) {
 		switch (option) {
 		case 'c':
 			config_path = strdup(optarg);
@@ -1164,6 +1223,9 @@ main(int argc, char **argv)
 			break;
 		case 'W':
 			write_only = true;
+			break;
+		case 'G':
+			gen_only = true;
 			break;
 		case 'h':
 			usage(stdout, argv[0]);
@@ -1175,6 +1237,24 @@ main(int argc, char **argv)
 	}
 	if (!config_path)
 		config_path = chara_config_path("config.lua");
+
+	if (gen_only) {
+		if (!config_path)
+			_err(1, "couldn't work out where the configuration lives; "
+			        "set HOME or XDG_CONFIG_HOME");
+		if (chara_gen_config_write(config_path)) {
+			printf("wrote a configuration for this machine to %s\n",
+			       config_path);
+			return 0;
+		}
+		if (errno == EEXIST) {
+			printf("%s already exists; left alone\n", config_path);
+			return 0;
+		}
+		fprintf(stderr, "charawc: couldn't write %s: %s\n", config_path,
+		        strerror(errno));
+		return 1;
+	}
 
 	if (write_only) {
 		if (!config_path)
@@ -1244,39 +1324,33 @@ main(int argc, char **argv)
 	setenv("QT_WAYLAND_RECONNECT", "1", 0);
 	export_cursor_theme();
 	setup();
-	if (!chara_config_bindings(&config))
-		_wrn("some key bindings could not be installed");
-	chara_bind_mouse(config.values.mod);
 	load_cursor_theme();
 	apply_wallpaper();
 	started = true;
 	const char *session_state = getenv(CHARAWC_SESSION_STATE);
-	bool legacy = getenv(CHARAWC_RESTORE_LEGACY) != NULL;
+	restore_legacy = getenv(CHARAWC_RESTORE_LEGACY) != NULL;
 	if (session_state && *session_state) {
-		if (!chara_session_load(session_state, legacy))
+		if (!chara_session_load(session_state, restore_legacy))
 			_wrn("restore: couldn't read %s", session_state);
 		unlink(session_state);
 	}
 	unsetenv(CHARAWC_SESSION_STATE);
 	unsetenv(CHARAWC_RESTORE_LEGACY);
 	chara_session_apply_screens();
-	update_bar(config.bar.enabled, false);
-	update_notif();
-	/* Services and applications from the previous process may still be
-	 * running. Skip those, and start the ones that exited on disconnect. */
-	const char *state = getenv(CHARA_RESTART_STATE);
-	if (getenv(CHARA_RESTARTED)) {
-		bool restored = state && *state &&
-		    chara_startup_restore(&config, state);
-		unsetenv(CHARA_RESTARTED);
-		unsetenv(CHARA_RESTART_STATE);
-		if (!restored)
-			chara_config_skip_start(&config);
+
+	/* The wallpaper is on screen now. If a login is configured, it comes
+	 * before any client, bar, service or application: everything those
+	 * would need is inside start_session(), which only the prompt runs. A
+	 * restart of an already unlocked session inherits the environment flag
+	 * and skips the prompt. */
+	const char *authenticated = getenv("CHARAWC_AUTHENTICATED");
+	bool unlocked = authenticated && !strcmp(authenticated, "1");
+	if (config.login.enabled && !unlocked) {
+		if (!chara_login_begin(start_session))
+			_err(1, "login: couldn't show the login prompt");
+	} else {
+		start_session();
 	}
-	if (legacy && chara_session_active())
-		chara_config_skip_start(&config);
-	chara_config_start(&config);
-	chara_session_relaunch();
 
 	wl_display_run(wm.dpy);
 	/* swc can end the loop itself (Ctrl+Alt+Backspace), without chara_stop. */

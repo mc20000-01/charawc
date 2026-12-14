@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "config.h"
+#include "login.h"
 
 /* Command table, in enum cmd order. */
 const struct command commands[cmd_last] = {
@@ -57,6 +58,7 @@ const struct command commands[cmd_last] = {
 	[cmd_tile_rows]        = { "tile_rows", cmd_tile_rows, 0, false, "" },
 	[cmd_tile_grid]        = { "tile_grid", cmd_tile_grid, 0, false, "" },
 	[cmd_tile_monocle]     = { "tile_monocle", cmd_tile_monocle, 0, false, "" },
+	[cmd_tile_scrolling]   = { "tile_scrolling", cmd_tile_scrolling, 0, false, "" },
 	[cmd_tile_layout_next] = { "tile_layout_next", cmd_tile_layout_next, 0, false, "" },
 	[cmd_tile_layout_prev] = { "tile_layout_prev", cmd_tile_layout_prev, 0, false, "" },
 	[cmd_tile_master_count] = { "tile_master_count", cmd_tile_master_count, 1, false, "<change>" },
@@ -77,6 +79,7 @@ const struct command commands[cmd_last] = {
 	[cmd_list_monitors]    = { "list_monitors", cmd_list_monitors, 0, false, "" },
 	[cmd_reload]           = { "reload", cmd_reload, 0, false, "" },
 	[cmd_restart]          = { "restart", cmd_restart, 0, false, "" },
+	[cmd_lock]             = { "lock", cmd_lock, 0, false, "" },
 	[cmd_quit]             = { "quit", cmd_quit, 0, false, "" },
 };
 
@@ -156,6 +159,7 @@ layout_of(enum cmd command)
 	case cmd_tile_rows:    return TILE_ROWS;
 	case cmd_tile_grid:    return TILE_GRID;
 	case cmd_tile_monocle: return TILE_MONOCLE;
+	case cmd_tile_scrolling: return TILE_SCROLLING;
 	default:               return TILE_MASTER;
 	}
 }
@@ -412,6 +416,7 @@ chara_ipc_dispatch(const struct command *cmd, int argc, char **argv)
 	case cmd_tile_rows:
 	case cmd_tile_grid:
 	case cmd_tile_monocle:
+	case cmd_tile_scrolling:
 		chara_tiling_set_layout(chara_active_screen(), chara_active_ws(),
 		                        layout_of(cmd->command));
 		return ok("%s", tile_layout_name(layout_of(cmd->command)));
@@ -537,6 +542,10 @@ chara_ipc_dispatch(const struct command *cmd, int argc, char **argv)
 		return ok("");
 	case cmd_restart:
 		chara_request_restart();
+		return ok("");
+	case cmd_lock:
+		if (!chara_login_lock())
+			return fail("already locked, or no monitor to show the prompt on");
 		return ok("");
 	case cmd_quit:
 		chara_stop();

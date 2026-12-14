@@ -700,7 +700,7 @@ parse_appearance(lua_State *L, struct config *cfg, int index, const char *filena
 {
 	index = lua_absindex(L, index);
 	FIELDS(L, index, "appearance", "rings", "title", "titlebar", "cursor",
-	       "font", "wallpaper", "maximize", "opacity", "cornerRadius", "shadowSize", "shadowColor", "blurRadius");
+	       "font", "fontFallback", "wallpaper", "maximize", "opacity", "cornerRadius", "shadowSize", "shadowColor", "blurRadius");
 
 	if (field(L, index, "maximize")) {
 		int t = lua_gettop(L);
@@ -739,6 +739,11 @@ parse_appearance(lua_State *L, struct config *cfg, int index, const char *filena
 	if (field(L, index, "wallpaper")) { parse_wallpaper(L, cfg, -1, filename); lua_pop(L, 1); }
 	if (field(L, index, "font")) {
 		copy_string(L, &cfg->decoration->fontname, -1, "appearance.font", false);
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "fontFallback")) {
+		copy_string(L, &cfg->decoration->fallback_font, -1,
+		            "appearance.fontFallback", true);
 		lua_pop(L, 1);
 	}
 	if (field(L, index, "title")) { parse_title(L, cfg, -1); lua_pop(L, 1); }
@@ -791,7 +796,8 @@ static void
 parse_tiling(lua_State *L, struct config *cfg, int index)
 {
 	static const char *const layouts[] = {
-		"master", "columns", "rows", "grid", "monocle", NULL,
+		"master", "columns", "rows", "grid", "monocle", "scrolling",
+		NULL,
 	};
 	static const char *const sides[] = { "left", "right", "top", "bottom", NULL };
 	static const char *const inserts[] = { "after_focus", "end", "start", NULL };
@@ -799,8 +805,8 @@ parse_tiling(lua_State *L, struct config *cfg, int index)
 
 	index = lua_absindex(L, index);
 	FIELDS(L, index, "tiling", "enabled", "layout", "gaps", "smart_gaps",
-	       "master", "resize_step", "insert", "focus_follows_relayout",
-	       "drag_swaps");
+	       "master", "scrolling", "resize_step", "insert",
+	       "focus_follows_relayout", "drag_swaps");
 
 	if (field(L, index, "enabled")) {
 		t->enabled = boolean(L, -1, "tiling.enabled");
@@ -869,6 +875,52 @@ parse_tiling(lua_State *L, struct config *cfg, int index)
 			    (enum tile_side)one_of(L, -1, "tiling.master.side", sides);
 			lua_pop(L, 1);
 		}
+		lua_pop(L, 1);
+	}
+	/* The width one scrolling column takes, as a percentage of the viewport. */
+	if (field(L, index, "scrolling")) {
+		int m = lua_gettop(L);
+		FIELDS(L, m, "tiling.scrolling", "width");
+		if (field(L, m, "width")) {
+			t->column_ratio =
+			    (double)integer(L, -1, "tiling.scrolling.width", 10, 100) / 100.0;
+			lua_pop(L, 1);
+		}
+		lua_pop(L, 1);
+	}
+}
+
+/* ---------------------------------------------------------------- login */
+
+static void
+parse_login(lua_State *L, struct config *cfg, int index)
+{
+	index = lua_absindex(L, index);
+	FIELDS(L, index, "login", "enabled", "pam_service", "prompt");
+
+	if (field(L, index, "enabled")) {
+		cfg->login.enabled = boolean(L, -1, "login.enabled");
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "pam_service")) {
+		const char *service = string(L, -1, "login.pam_service", false);
+		size_t length = strlen(service);
+
+		/* It names a file under /etc/pam.d, so it may not walk out of
+		 * that directory or be empty. */
+		if (!length || length > 64)
+			luaL_error(L, "login.pam_service: expected a name of 1 to 64 characters");
+		for (const char *p = service; *p; ++p)
+			if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+			      (*p >= '0' && *p <= '9') || *p == '_' || *p == '-' ||
+			      *p == '.'))
+				luaL_error(L, "login.pam_service: '%s' is not a PAM service name",
+				           service);
+		copy_string(L, &cfg->login.pam_service, -1, "login.pam_service", false);
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "prompt")) {
+		copy_string(L, &cfg->login.prompt, -1, "login.prompt", true);
 		lua_pop(L, 1);
 	}
 }
@@ -1310,7 +1362,8 @@ parse(lua_State *L)
 	int root = lua_gettop(L);
 	FIELDS(L, root, "config", "mod", "raise_on_hover",
 	       "fullscreen_follows_client", "appearance", "bar", "tiling", "overview",
-	       "bindings", "rules", "exec_once", "exec", "monitors", "env");
+	       "bindings", "rules", "exec_once", "exec", "monitors", "env",
+	       "login");
 
 	if (field(L, root, "mod")) {
 		uint32_t key;
@@ -1349,6 +1402,7 @@ parse(lua_State *L)
 	if (field(L, root, "exec_once")) { parse_commands(L, &cfg->exec_once, -1, "exec_once"); lua_pop(L, 1); }
 	if (field(L, root, "exec")) { parse_commands(L, &cfg->exec, -1, "exec"); lua_pop(L, 1); }
 	if (field(L, root, "env")) { parse_env(L, cfg, -1); lua_pop(L, 1); }
+	if (field(L, root, "login")) { parse_login(L, cfg, -1); lua_pop(L, 1); }
 	return 0;
 }
 
@@ -1400,6 +1454,7 @@ chara_config_init(struct config *cfg)
 		.master_side = TILE_SIDE_LEFT,
 		.master_ratio = 0.55,
 		.master_count = 1,
+		.column_ratio = 0.5,
 		.inner_gap = 6,
 		.outer_gap = 6,
 		.smart_gaps = true,
@@ -1408,12 +1463,23 @@ chara_config_init(struct config *cfg)
 		.focus_follows_relayout = false,
 		.drag_swaps = true,
 	};
+	cfg->login = (struct login_config){
+		/* Off by default: an upgrade must not leave a session stranded
+		 * behind a prompt it never asked for. */
+		.enabled = false,
+		.pam_service = strdup("login"),
+		.prompt = strdup("Password"),
+	};
 	cfg->decoration = decor_create();
-	if (!cfg->values.title_format || !cfg->decoration) {
+	if (!cfg->values.title_format || !cfg->decoration ||
+	    !cfg->login.pam_service || !cfg->login.prompt) {
 		/* Leave nothing behind: a failed reload returns without finishing
 		 * the configuration it was building. */
 		free(cfg->values.title_format);
 		cfg->values.title_format = NULL;
+		free(cfg->login.pam_service);
+		free(cfg->login.prompt);
+		cfg->login.pam_service = cfg->login.prompt = NULL;
 		decor_destroy(cfg->decoration);
 		cfg->decoration = NULL;
 		return false;
@@ -1535,6 +1601,8 @@ chara_config_finish(struct config *cfg)
 	}
 	free(cfg->values.title_format);
 	free(cfg->cursor_theme);
+	free(cfg->login.pam_service);
+	free(cfg->login.prompt);
 	free(cfg->bar.source);
 	free(cfg->wallpaper.path);
 	free(cfg->wallpaper.pixels);
@@ -1564,6 +1632,8 @@ chara_config_move(struct config *dst, struct config *src)
 	 * second owner to anything that finished src afterwards. */
 	src->values.title_format = NULL;
 	src->cursor_theme = NULL;
+	src->login.pam_service = NULL;
+	src->login.prompt = NULL;
 	src->bar.source = NULL;
 	src->wallpaper.path = NULL;
 	src->wallpaper.pixels = NULL;
@@ -1637,6 +1707,9 @@ static const char config_example[] =
 	"\n"
 	"	appearance = {\n"
 	"		wallpaper = { background = \"#000000\" },\n"
+	"		-- Drawn in place of title glyphs the title font lacks, such as\n"
+	"		-- Nerd Font icons. Set to \"\" to draw the missing-glyph box.\n"
+	"		fontFallback = \"Symbols Nerd Font Mono\",\n"
 	"		titlebar = {\n"
 	"			enabled = true, height = 28,\n"
 	"			focused = { background = \"#d60c0c0e\", foreground = \"#efe7f2\" },\n"
@@ -1663,23 +1736,32 @@ static const char config_example[] =
 	"		},\n"
 	"		-- Formats are strftime: %H:%M is a 24-hour clock, %I:%M %p a 12-hour\n"
 	"		-- one. %H is the hour and %M the minute; %m and %h are months.\n"
-	"		clock = { format = \"%a %d/%m/%Y  %H:%M\", interval = 30 },\n"
+	"		clock = { format = \"%a %d/%m/%Y  %I:%M %p\", interval = 30 },\n"
 	"		memory = { format = \"RAM %p%\", interval = 2 },\n"
 	"		battery = { format = \"%i %p%%\", interval = 10 },\n"
 	"		brightness = { format = \"󰃠 %p%%\", interval = 2 },\n"
 	"		session = { lock_command = \"swaylock -f\", logout_command = \"charactl quit\" },\n"
 	"	},\n"
 	"\n"
+	"	-- The built-in login screen. Uncomment both lines to have charaWC\n"
+	"	-- load the wallpaper, then wait at a PAM prompt before starting\n"
+	"	-- anything else. See CONFIG.md.\n"
+	"	-- login = { enabled = true, pam_service = \"login\" },\n"
+	"\n"
 	"	-- Windows float unless this is on. Floating stays available either\n"
 	"	-- way: mod+t takes one window out of the tiling and puts it back.\n"
 	"	tiling = {\n"
 	"		enabled = false,\n"
-	"		-- master, columns, rows, grid or monocle. Changed per workspace\n"
-	"		-- at runtime with mod+space; this is what they start on.\n"
+	"		-- master, columns, rows, grid, monocle or scrolling (niri-style).\n"
+	"		-- Changed per workspace at runtime with mod+space; this is what\n"
+	"		-- they start on.\n"
 	"		layout = \"master\",\n"
 	"		gaps = { inner = 6, outer = 6 },\n"
 	"		smart_gaps = true, -- a workspace with one window gets none\n"
 	"		master = { count = 1, ratio = 55, side = \"left\" },\n"
+	"		-- Each scrolling column is this much of the screen wide; the\n"
+	"		-- wheel moves the view when there is more than fits.\n"
+	"		scrolling = { width = 50 },\n"
 	"		resize_step = 40,  -- pixels a keyboard resize moves a fence\n"
 	"	},\n"
 	"\n"

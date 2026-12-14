@@ -22,11 +22,12 @@
 /* ------------------------------------------------------------- names */
 
 static const char *const layout_names[TILE_LAYOUT_LAST] = {
-	[TILE_MASTER]  = "master",
-	[TILE_COLUMNS] = "columns",
-	[TILE_ROWS]    = "rows",
-	[TILE_GRID]    = "grid",
-	[TILE_MONOCLE] = "monocle",
+	[TILE_MASTER]    = "master",
+	[TILE_COLUMNS]   = "columns",
+	[TILE_ROWS]      = "rows",
+	[TILE_GRID]      = "grid",
+	[TILE_MONOCLE]   = "monocle",
+	[TILE_SCROLLING] = "scrolling",
 };
 
 static const char *const side_names[] = {
@@ -54,6 +55,11 @@ tile_layout_parse(const char *name, enum tile_layout *out)
 {
 	if (!name)
 		return false;
+	/* The name people know it by from niri. */
+	if (!strcmp(name, "niri")) {
+		*out = TILE_SCROLLING;
+		return true;
+	}
 	for (unsigned i = 0; i < TILE_LAYOUT_LAST; ++i) {
 		if (!strcmp(name, layout_names[i])) {
 			*out = (enum tile_layout)i;
@@ -96,6 +102,8 @@ tile_ws_init(struct tile_ws *ws)
 	ws->master_side = TILE_SIDE_LEFT;
 	ws->master_ratio = 0.5;
 	ws->master_count = 1;
+	ws->column_ratio = 0.5;
+	ws->scroll = 0;
 }
 
 void
@@ -453,6 +461,164 @@ arrange_master(const struct tile_ws *ws, struct tile_item *items, unsigned n,
 	lay_out_range(items, nm, n - nm, stack_box, !horizontal, inner);
 }
 
+/* ---------------------------------------------------------- scrolling */
+
+/*
+ * The width of one scrolling column.
+ *
+ * `main` is kept as a multiplier, so a window that was resized in another
+ * layout keeps the share it was given here, and a resize in this one gives it
+ * back when the layout changes again. The configured ratio is the width of a
+ * window of weight 1.0 as a share of the viewport, which is what makes the
+ * content wider than the screen once there are enough windows.
+ */
+static int32_t
+scrolling_width(const struct tile_ws *ws, const struct tile_item *item,
+                int32_t viewport)
+{
+	double ratio = ws->column_ratio;
+	double want;
+	int32_t width;
+
+	if (!(ratio > 0))
+		ratio = 0.5;
+	if (ratio > 1)
+		ratio = 1;
+	want = (double)viewport * ratio * (item->main > 0 ? item->main : 1.0);
+	if (want > (double)INT32_MAX)
+		want = (double)INT32_MAX;
+	width = (int32_t)llround(want);
+	if (width < 1)
+		width = 1;
+	if (item->min_width > (uint32_t)width)
+		width = item->min_width > (uint32_t)INT32_MAX
+		    ? INT32_MAX : (int32_t)item->min_width;
+	return width;
+}
+
+/* Every column's width, and how wide the content they make together is. */
+static int64_t
+scrolling_content(const struct tile_ws *ws, const struct tile_item *items,
+                  unsigned n, int32_t viewport, int32_t inner,
+                  int32_t *widths)
+{
+	int64_t total = 0;
+
+	if (inner < 0)
+		inner = 0;
+	for (unsigned i = 0; i < n; ++i) {
+		widths[i] = scrolling_width(ws, &items[i], viewport);
+		total += widths[i];
+		if (i + 1 < n)
+			total += inner;
+	}
+	return total;
+}
+
+/* The furthest the view may be scrolled: nothing past the content's end. */
+static int32_t
+scrolling_max_offset(const struct tile_ws *ws, const struct tile_item *items,
+                     unsigned n, struct swc_rectangle area, int32_t inner,
+                     int32_t outer)
+{
+	struct swc_rectangle inner_area = shrink(area, outer);
+	int32_t widths[TILE_MAX_WINDOWS];
+	int64_t content;
+	int64_t room;
+
+	if (n > TILE_MAX_WINDOWS)
+		n = TILE_MAX_WINDOWS;
+	content = scrolling_content(ws, items, n, (int32_t)inner_area.width,
+	                            inner, widths);
+	room = content - (int64_t)inner_area.width;
+	if (room <= 0)
+		return 0;
+	return room > INT32_MAX ? INT32_MAX : (int32_t)room;
+}
+
+static void
+arrange_scrolling(const struct tile_ws *ws, struct tile_item *items, unsigned n,
+                  struct swc_rectangle inner_area, int32_t inner)
+{
+	int32_t widths[TILE_MAX_WINDOWS];
+	int32_t viewport = (int32_t)inner_area.width;
+	int64_t content = scrolling_content(ws, items, n, viewport, inner, widths);
+	int64_t max = content - (int64_t)inner_area.width;
+	int64_t offset = ws->scroll;
+	int64_t x = (int64_t)inner_area.x;
+
+	if (max < 0)
+		max = 0;
+	if (offset < 0)
+		offset = 0;
+	if (offset > max)
+		offset = max;
+	x -= offset;
+	if (inner < 0)
+		inner = 0;
+	for (unsigned i = 0; i < n; ++i) {
+		items[i].rect.x = (int32_t)x;
+		items[i].rect.y = inner_area.y;
+		items[i].rect.width = (uint32_t)widths[i];
+		items[i].rect.height = inner_area.height;
+		x += widths[i] + inner;
+	}
+}
+
+void
+tile_scroll(struct tile_ws *ws, struct tile_item *items, unsigned n,
+             struct swc_rectangle area, int32_t inner, int32_t outer,
+             int32_t delta)
+{
+	int64_t want;
+	int32_t max;
+
+	if (!ws || ws->layout != TILE_SCROLLING || !n ||
+	    n > TILE_MAX_WINDOWS || !delta)
+		return;
+	want = (int64_t)ws->scroll + delta;
+	max = scrolling_max_offset(ws, items, n, area, inner, outer);
+	if (want < 0)
+		want = 0;
+	if (want > max)
+		want = max;
+	ws->scroll = (int32_t)want;
+}
+
+void
+tile_scroll_reveal(struct tile_ws *ws, struct tile_item *items, unsigned n,
+                    struct swc_rectangle area, int32_t inner, int32_t outer,
+                    unsigned i)
+{
+	struct swc_rectangle inner_area = shrink(area, outer);
+	int32_t widths[TILE_MAX_WINDOWS];
+	int32_t viewport = (int32_t)inner_area.width;
+	int64_t content, left = 0, right, offset, max;
+
+	if (!ws || ws->layout != TILE_SCROLLING || !n || i >= n ||
+	    n > TILE_MAX_WINDOWS || viewport <= 0)
+		return;
+	if (inner < 0)
+		inner = 0;
+	content = scrolling_content(ws, items, n, viewport, inner, widths);
+	for (unsigned j = 0; j < i; ++j)
+		left += widths[j] + inner;
+	right = left + widths[i];
+	offset = ws->scroll;
+	max = content - (int64_t)viewport;
+	if (max < 0)
+		max = 0;
+	if (left < offset)
+		offset = left;
+	if (right > offset + viewport)
+		offset = right - viewport;
+	if (offset < 0)
+		offset = 0;
+	if (offset > max)
+		offset = max;
+	ws->scroll = (int32_t)offset;
+}
+
 /* ----------------------------------------------------------- arrange */
 
 void
@@ -495,6 +661,9 @@ tile_arrange(const struct tile_ws *ws, struct tile_item *items, unsigned n,
 		}
 		break;
 	}
+	case TILE_SCROLLING:
+		arrange_scrolling(ws, items, n, inner_area, inner);
+		break;
 	case TILE_MASTER:
 	default:
 		arrange_master(ws, items, n, inner_area, inner);
@@ -793,6 +962,38 @@ tile_resize(struct tile_ws *ws, struct tile_item *items, unsigned n, unsigned i,
 		                     (int32_t)inner_area.height, inner);
 	case TILE_GRID:
 		return resize_grid(items, n, i, dir, delta, inner_area, inner);
+	case TILE_SCROLLING: {
+		unsigned j;
+		double ratio = ws->column_ratio > 0 ? ws->column_ratio : 0.5;
+		double total = run_total(items, 0, n);
+		double net;
+		int32_t min_a, min_b;
+
+		/* Only the fences between columns exist here; a column spans the
+		 * whole height of the workspace. */
+		if (!dir_horizontal(dir) || n < 2)
+			return false;
+		if (dir_forward(dir)) {
+			if (i + 1 >= n)
+				return false;
+			j = i + 1;
+		} else {
+			if (i == 0)
+				return false;
+			j = i - 1;
+		}
+		min_a = items[i].min_width > (uint32_t)INT32_MAX
+		    ? INT32_MAX : (int32_t)items[i].min_width;
+		min_b = items[j].min_width > (uint32_t)INT32_MAX
+		    ? INT32_MAX : (int32_t)items[j].min_width;
+		/* One unit of weight is `ratio` of the viewport wide, so this is
+		 * the exchange rate between a pixel and a weight. */
+		net = (double)inner_area.width * ratio * total;
+		if (net < 1)
+			net = 1;
+		return transfer(&items[i].main, &items[j].main, min_a, min_b,
+		                total, (int32_t)llround(net), delta);
+	}
 	case TILE_MASTER:
 	default:
 		return resize_master(ws, items, n, i, dir, delta, inner_area, inner);

@@ -34,8 +34,14 @@ bool swc_window_overview_geometry(struct swc_window *w, struct swc_rectangle *g)
 { return swc_window_get_geometry(w, g); }
 bool chara_binding_is_overview(uint32_t mods, uint32_t key)
 { return mods == SWC_MOD_LOGO && key == XKB_KEY_Tab; }
-/* Focus tests do not restore a session; window.c only needs the hook. */
+/* Focus tests do not restore a session; window.c only needs the hooks. The
+ * login gate is a switch here so one test can check that a window arriving
+ * behind the prompt is held instead of focused. */
 void chara_session_apply(struct client *c) { (void)c; }
+static bool login_gate;
+bool chara_login_pending(void) { return login_gate; }
+void chara_login_hold_window(struct client *c)
+{ if (login_gate) c->hidden_by_login = true; }
 
 /* Stubs: the window manager talks to swc and to the control socket. */
 static struct swc_screen *fullscreen_on;
@@ -484,6 +490,23 @@ test_new_window_opacity(void)
 	check("a new window gets the configured content opacity",
 	      last_opacity > 0.87f && last_opacity < 0.89f);
 	config.values.opacity = 1.0;
+}
+
+/* Nothing client-owned may appear while the built-in login screen is up. A
+ * window that maps anyway is kept, hidden, and marked so it can be released. */
+static void
+test_login_gate_holds_new_windows(void)
+{
+	struct client *c;
+
+	setup();
+	login_gate = true;
+	chara_new_window(&windows[0]);
+	c = wl_container_of(wm.clients.next, c, link);
+	check("a window that maps before login is hidden",
+	      c->hidden && c->hidden_by_login && !c->visible);
+	check("and it does not take focus behind the prompt", wm.cur == NULL);
+	login_gate = false;
 }
 
 static void
@@ -1077,6 +1100,7 @@ main(void)
 	test_monocle_focus_raises();
 	test_floating_focus_raises();
 	test_new_window_opacity();
+	test_login_gate_holds_new_windows();
 	test_monocle_cycles_with_the_directions();
 	test_rule_can_float_and_pin();
 	test_each_workspace_keeps_its_own_layout();

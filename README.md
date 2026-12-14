@@ -5,9 +5,17 @@ A small Wayland compositor for Linux, built on
 [neuwld](https://github.com/paddle1407/neuwld).
 
 - Windows float, and are moved, resized and maximized from the keyboard or the mouse.
-- Tiling, when you want it: master and stack, columns, rows, grid or monocle,
-  per workspace, with gaps and fences you can drag. Floating stays a keystroke
-  away for the windows that want it.
+- Tiling, when you want it: master and stack, columns, rows, grid, monocle, or
+  a niri-style scrolling layout, per workspace, with gaps and fences you can
+  drag. Layouts switch at runtime without losing a window's place or share,
+  and floating stays a keystroke away for the windows that want it.
+- A built-in login screen: the wallpaper is loaded, then charaWC shows its own
+  PAM-backed prompt and starts nothing -- no bar, services, applications or
+  key bindings -- until the password is accepted. The same prompt can lock a
+  running session on demand. It is part of the compositor, not an external
+  locker or greeter.
+- `charawc --gen-config` writes a configuration for the machine it is run on,
+  with the connected monitors and an installed terminal filled in.
 - One Lua configuration file, reloaded in place with Super+Shift+R.
   An updated binary can be re-execed with `charactl restart` (or
   Super+Ctrl+R) without ending the swc-launch session; monitors keep their
@@ -66,7 +74,7 @@ Libraries:
 ```
 wayland  pixman  libxkbcommon  libdrm  libinput  libudev
 libgbm  libEGL  libGLESv2  libXcursor  fontconfig  freetype
-cairo  pangocairo  lua >= 5.2
+cairo  pangocairo  libpam  lua >= 5.2
 ```
 
 On Void Linux:
@@ -76,7 +84,7 @@ xbps-install base-devel meson ninja pkg-config wayland-devel \
     wayland-protocols pixman-devel libxkbcommon-devel libdrm-devel \
     libinput-devel eudev-libudev-devel libgbm-devel libglvnd-devel \
     libXcursor-devel fontconfig-devel freetype-devel cairo-devel \
-    pango-devel lua52-devel
+    pango-devel linux-pam-devel lua52-devel
 ```
 
 At runtime charaWC also needs `elogind` or `systemd` to provide
@@ -131,8 +139,10 @@ The configuration is checked before the VT switches, so a mistake in
 `config.lua` never leaves you on a blank console. Logs are written to
 `~/.config/charawc/log/`.
 
-A first run writes a starter `~/.config/charawc/config.lua`. Check it without
-starting a session with `charawc -C`.
+A first run writes a starter `~/.config/charawc/config.lua`. To generate one
+for this machine instead -- connected monitors placed left to right, and an
+installed terminal bound to Super+Return -- run `charawc --gen-config`. Check
+either without starting a session with `charawc -C`.
 
 ## Mapping a touchscreen or pen display to a monitor
 

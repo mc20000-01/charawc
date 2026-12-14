@@ -25,6 +25,13 @@ enum tile_layout {
 	TILE_ROWS,      /* every window a full-width row */
 	TILE_GRID,      /* as square as the count allows */
 	TILE_MONOCLE,   /* every window fills the area */
+	/*
+	 * One column per window, scrolled horizontally: a niri-style desktop.
+	 * The columns are wider than the screen as soon as there are more than
+	 * fit, so this layout, unlike the others, does not partition the area
+	 * exactly -- it shows a window onto wider content.
+	 */
+	TILE_SCROLLING,
 	TILE_LAYOUT_LAST
 };
 
@@ -73,6 +80,10 @@ struct tile_ws {
 	enum tile_side   master_side;
 	double           master_ratio;   /* 0 < r < 1, master's share */
 	unsigned         master_count;   /* at least 1 */
+	/* Scrolling: the share of the viewport one window of weight 1.0 gets,
+	 * and how far the content is scrolled to the right in pixels. */
+	double           column_ratio;   /* 0 < r <= 1 */
+	int32_t          scroll;
 };
 
 void tile_ws_init(struct tile_ws *);
@@ -126,6 +137,20 @@ bool tile_resize(struct tile_ws *, struct tile_item *, unsigned n, unsigned i,
 
 /* Every window back to an equal share, and the master ratio back to its half. */
 void tile_equalize(struct tile_ws *, struct tile_item *, unsigned n);
+
+/*
+ * Scrolling. Both do nothing unless the workspace is on TILE_SCROLLING.
+ *
+ * tile_scroll() moves the view by delta pixels, clamped so the content cannot
+ * be scrolled off either end. tile_scroll_reveal() moves it just far enough to
+ * show item i whole, which is what focusing a window wants.
+ */
+void tile_scroll(struct tile_ws *, struct tile_item *, unsigned n,
+                 struct swc_rectangle area, int32_t inner, int32_t outer,
+                 int32_t delta);
+void tile_scroll_reveal(struct tile_ws *, struct tile_item *, unsigned n,
+                        struct swc_rectangle area, int32_t inner, int32_t outer,
+                        unsigned i);
 
 const char *tile_layout_name(enum tile_layout);
 bool tile_layout_parse(const char *, enum tile_layout *);

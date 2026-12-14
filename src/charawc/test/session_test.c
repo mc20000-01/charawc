@@ -15,6 +15,8 @@
  * The compositor functions session.c calls are stubbed here; the snapshot
  * format, matching and relaunch decision are the real ones.
  */
+#include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -172,13 +174,28 @@ chara_focus(struct client *client)
 static pid_t
 start_process_in(const char *directory, const char *seconds)
 {
-	pid_t pid = fork();
+	/* Wait for the exec before returning: the snapshot reads the process's
+	 * exe and cwd, and a child that has not exec'd yet looks like the test
+	 * binary and the wrong directory. O_CLOEXEC closes the pipe at the exec
+	 * (or at the _exit), so the read ends exactly when the image is in
+	 * place. */
+	int ready[2];
+	pid_t pid;
+
+	if (pipe2(ready, O_CLOEXEC) < 0)
+		return -1;
+	pid = fork();
 	if (pid == 0) {
+		close(ready[0]);
 		if (directory && chdir(directory) != 0)
 			_exit(127);
 		execl("/bin/sleep", "sleep", seconds, (char *)NULL);
 		_exit(127);
 	}
+	close(ready[1]);
+	while (read(ready[0], &(char){0}, 1) < 0 && errno == EINTR)
+		;
+	close(ready[0]);
 	return pid;
 }
 

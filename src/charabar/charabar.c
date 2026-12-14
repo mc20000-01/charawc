@@ -276,7 +276,7 @@ static void config_defaults(struct bar_config *config)
 	config->taskbar_scroll_step = 80;
 	strcpy(config->workspace_format, "%n");
 	strcpy(config->window_empty, "Desktop");
-	strcpy(config->clock_format, "%a %d %b  %H:%M");
+	strcpy(config->clock_format, "%a %d %b  %I:%M %p");
 	strcpy(config->cpu_format, "CPU %p%");
 	strcpy(config->memory_format, "RAM %p%");
 	strcpy(config->network_online, "%i");

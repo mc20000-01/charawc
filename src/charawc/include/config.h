@@ -60,6 +60,8 @@ struct tiling_config {
 	enum tile_side   master_side;
 	double   master_ratio;
 	unsigned master_count;
+	/* Share of the viewport a scrolling column of weight 1.0 takes. */
+	double   column_ratio;
 	int32_t  inner_gap, outer_gap;
 	bool     smart_gaps;      /* a workspace with one window gets none */
 	int32_t  resize_step;     /* pixels a keyboard resize moves a fence */
@@ -84,6 +86,14 @@ struct overview_config {
 	int32_t inner_gap, outer_gap;
 };
 
+struct login_config {
+	/* Show the built-in prompt before anything is started. */
+	bool enabled;
+	/* PAM service in /etc/pam.d to authenticate against. */
+	char *pam_service;
+	char *prompt;
+};
+
 struct config {
 	struct values values;
 	struct decor *decoration;
@@ -94,6 +104,7 @@ struct config {
 	struct bar_config bar;
 	struct tiling_config tiling;
 	struct overview_config overview;
+	struct login_config login;
 };
 
 /* config.c */
@@ -198,6 +209,10 @@ void chara_tiling_cycle_layout(struct screen *, uint8_t ws, int direction);
 bool chara_tiling_master_count(struct screen *, uint8_t ws, int32_t delta);
 bool chara_tiling_master_ratio(struct screen *, uint8_t ws, int32_t percent);
 void chara_tiling_equalize(struct screen *, uint8_t ws);
+/* Scroll a scrolling workspace by pixels, as the wheel does. */
+void chara_tiling_scroll(struct screen *, int32_t pixels);
+/* Bring a window into view on a scrolling workspace. */
+void chara_tiling_reveal(const struct client *);
 struct tile_ws *chara_tiling_ws(struct screen *, uint8_t ws);
 unsigned chara_tiling_count(struct screen *, uint8_t ws);
 

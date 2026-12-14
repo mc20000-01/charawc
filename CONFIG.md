@@ -55,6 +55,25 @@ charawc --write-config
 
 `install.sh` does this for you. An existing `config.lua` is never overwritten.
 
+### Generating a configuration for this machine
+
+`--write-config` writes the same file everywhere. `--gen-config` looks at the
+machine first: it lists the connected monitors in `/sys/class/drm`, reads each
+one's preferred mode to place them left to right, and binds `mod+Return` to a
+terminal that is actually installed (checking `foot`, `kitty`, `alacritty`,
+`wezterm`, `ghostty`, `xterm` and `st`, in that order, or `$TERMINAL` when it
+is a single command on `PATH`).
+
+```sh
+charawc --gen-config
+charawc --gen-config -c ~/.config/charawc/config.lua
+```
+
+It also enables tiling with the scrolling layout and turns the built-in login
+on, so the generated file describes the desktop this build is for. An existing
+file is left alone. Review the `monitors` block afterwards if the session comes
+up in a different arrangement than the file predicts.
+
 ## The configuration file
 
 `config.lua` returns one table. Every setting is optional; anything you leave
@@ -90,6 +109,7 @@ key falls back to:
 | `bar` | disabled | Starts `charabar`. See [The bar](#the-bar). |
 | `tiling` | disabled, master, 55%, 6px gaps | How workspaces tile. See [Tiling](#tiling). |
 | `overview` | monitor scope, labels on | The packed window picker. See [Overview](#overview). |
+| `login` | disabled, PAM service `login` | The built-in login screen that holds the session before anything starts. See [Login](#login). |
 | `bindings` | the built-in set | Keys and what they run. See [Key bindings](#key-bindings). |
 | `rules` | none | Per-application geometry, ids and tiling. See [Rules](#rules). |
 | `monitors` | the compositor's own layout | Connector positions. See [Monitors and workspaces](#monitors-and-workspaces). |
@@ -199,10 +219,11 @@ alone.
 ```lua
 tiling = {
     enabled = true,
-    layout = "master",    -- master, columns, rows, grid or monocle
+    layout = "master",    -- master, columns, rows, grid, monocle or scrolling
     gaps = { inner = 6, outer = 6 },
     smart_gaps = true,    -- a workspace showing one window gets no gaps
     master = { count = 1, ratio = 55, side = "left" },
+    scrolling = { width = 50 },  -- one column's share of the screen
     resize_step = 40,     -- pixels a keyboard resize moves a fence
     insert = "after_focus",
 }
@@ -220,6 +241,7 @@ tiling = {
 | `master.count` | Windows in the master group. |
 | `master.ratio` | The master group's share, as a percentage from 5 to 95. |
 | `master.side` | `left`, `right`, `top` or `bottom`. |
+| `scrolling.width` | Width of one scrolling column, as a percentage of the viewport. Default `50`. |
 | `resize_step` | Pixels a `tile_resize_*` with no argument moves a fence. |
 | `insert` | Where a new window lands: `after_focus`, `end` or `start`. |
 | `drag_swaps` | Whether a mod+drag over another tiled window trades their places. Default `true`. |
@@ -249,6 +271,14 @@ a reload leaves that where you put it.
 +------+------+    |      1      |   every window gets the whole
 |  3   |  4   |    |             |   workspace, the focused one on top
 +------+------+    +-------------+
+
+ scrolling (niri-style)
++------+------+------+------+------+
+|      |      |      |      |      |   the view shows two columns here;
+|  1   |  2   |  3   |  4   |  5   |   the rest is to the right and the
+|      |      |      |      |      |   wheel moves the view
++------+------+------+------+------+
+        <---- one screen ---->
 ```
 
 **master** is a master group beside a stack of everything else. `master.count`
@@ -266,6 +296,19 @@ incomplete last row stretches to fill.
 Focusing a window brings it to the front, so `focus_next` and `focus_prev` step
 through them; so do `focus_left` and the rest, which have nothing to point at in
 monocle and step through the order instead, wrapping at both ends.
+
+**scrolling** (also accepted as `niri`) gives every window a column and lays
+the columns out left to right. `scrolling.width` is how much of the screen one
+column takes, 10 to 100 percent, default 50. A window of weight 1.0 gets that
+share, and a window's share from `tile_resize_left`/`tile_resize_right` or from
+another layout scales it, so a column can be wider or narrower than the default.
+When the columns are wider than the viewport the content scrolls: the mouse
+wheel over the workspace moves it 60 pixels per notch, focusing a column with
+`focus_left`/`focus_right` brings it into view, and `tile_layout_next` back to
+another layout keeps every window's weight and place. Columns are not squeezed
+to fit, so with one window the remaining space is left empty -- this is the one
+layout that does not fill the workspace exactly. Vertical resizing does nothing
+here; a column is full height.
 
 ### Sizes
 
@@ -289,7 +332,7 @@ is not squeezed past it -- the fence stops there instead.
 | `tile_promote` | Send a window to the master slot, or swap it back. |
 | `tile_swap` | Trade places with the focused window. |
 | `tile_equalize` | Every window back to an equal share. |
-| `tile_master` `tile_columns` `tile_rows` `tile_grid` `tile_monocle` | Switch this workspace's layout. |
+| `tile_master` `tile_columns` `tile_rows` `tile_grid` `tile_monocle` `tile_scrolling` | Switch this workspace's layout. `scrolling` is the niri-style layout. |
 | `tile_layout_next` `tile_layout_prev` | Step through them. |
 | `tile_master_count` | Change the master count by the given amount. |
 | `tile_master_ratio` | Change the master ratio by the given percentage. |
@@ -526,6 +569,9 @@ titlebar.
 ```lua
 appearance = {
     font = "sans-serif:size=11",
+    -- Glyphs the font above lacks, such as Nerd Font icons, are taken from
+    -- this family. Set it to "" to draw the missing-glyph box instead.
+    fontFallback = "Symbols Nerd Font Mono",
     title = {
         enabled = true,
         format = "%t",       -- %t title, %a app_id, %i window id, %w workspace
@@ -539,6 +585,10 @@ appearance = {
     },
 }
 ```
+
+The fallback family is opened at the title font's pixel size, so the two
+blend on one baseline. It applies to the title and titlebar text; the bar
+itself is drawn by `charabar`, which relies on Pango's own fallback.
 
 ## Cursor and wallpaper
 
@@ -830,7 +880,7 @@ bar = {
         left = { "workspaces", "window" },
         right = { "network", "volume", "clock" },
     },
-    clock = { format = "%a %d/%m/%Y  %H:%M", interval = 30 },
+    clock = { format = "%a %d/%m/%Y  %I:%M %p", interval = 30 },
 }
 ```
 
@@ -861,11 +911,12 @@ about every change, and polling would fork a `wpctl` every interval to read
 a number that had not moved. Set an interval to poll instead. The other
 modules have no such mode and require at least 1. `clock` without an
 `interval` is refreshed as often as its format can show a difference: once
-a minute for `%H:%M`, once a second for a format with seconds in it.
+a minute for `%H:%M` or `%I:%M`, once a second for a format with seconds in
+it.
 
 ```lua
 workspaces = { count = 9, format = "%n" },
-clock      = { format = "%a %d/%m/%Y  %H:%M", interval = 30 },
+clock      = { format = "%a %d/%m/%Y  %I:%M %p", interval = 30 },
 memory     = { format = "mem %p%", interval = 2 },
 volume     = { format = "vol %p%", format_muted = "Muted", interval = 0 },
 network    = { format_online = "net", format_offline = "---", interval = 5 },
@@ -886,8 +937,11 @@ unpredictable number of entries into whatever room the others leave:
 | `scroll_step` | Pixels the strip moves per wheel notch |
 
 `clock.format` is a `strftime` format, so `%H:%M` is a 24-hour clock and
-`%I:%M %p` a 12-hour one. Note that `%M` is the minute but `%m` is the month
-number, and `%h` is the abbreviated month name, not the hour. `interval` is
+`%I:%M %p` a 12-hour one. The starter configuration and charabar's default
+use the 12-hour form. Note that `%M` is the minute but `%m` is the month
+number, `%h` is the abbreviated month name, not the hour, and `%p` inside a
+clock format is AM/PM (outside one, in a module's own format, it is the
+percentage that module reports). `interval` is
 how often the clock is re-read, in seconds; keep it well under a minute for a
 `%M` clock, or the minute on show can lag behind by nearly that long.
 
@@ -952,7 +1006,7 @@ restore it first.
 | `tile_promote` | `<window>` — to the master slot, or back |
 | `tile_swap` | `<window>` — trades places with the focused one |
 | `tile_equalize` | — |
-| `tile_master`, `tile_columns`, `tile_rows`, `tile_grid`, `tile_monocle` | — |
+| `tile_master`, `tile_columns`, `tile_rows`, `tile_grid`, `tile_monocle`, `tile_scrolling` | — |
 | `tile_layout_next`, `tile_layout_prev` | — |
 | `tile_master_count` | `<change>` |
 | `tile_master_ratio` | `<percent>` |
@@ -990,9 +1044,65 @@ with it.
 | --- | --- |
 | `reload` | Re-read `config.lua` |
 | `restart` | Re-exec charaWC in place and load an updated binary |
+| `lock` | Hide every window behind the built-in login prompt |
 | `quit` | End the session |
 
 ---
+
+## Login
+
+charaWC can halt at a login prompt of its own, after the wallpaper is loaded
+and before anything else exists. It is part of the compositor: no locker, no
+greeter and no helper client is started.
+
+```lua
+login = {
+    enabled = true,
+    pam_service = "login",   -- a name in /etc/pam.d
+    prompt = "Password",
+}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `enabled` | Show the prompt before the session starts. Default `false`. |
+| `pam_service` | The PAM service to authenticate against. Default `login`, which is `/etc/pam.d/login`. |
+| `prompt` | Label above the password field. |
+
+The prompt is drawn over the wallpaper charaWC has just committed, and takes
+the keyboard through swc's input mode. Until PAM accepts the password, charaWC
+starts nothing else: no `bar`, no `charanotif`, no `exec_once`/`exec` commands,
+no restored clients, and no key bindings, since a binding could spawn an
+application. A client that connects anyway has its windows held off screen and
+shown after login. `charactl quit` still works, and switching VT still works.
+
+The password is verified by PAM in a child process, so a slow NSS lookup does
+not freeze the compositor; the prompt says `Authenticating...` meanwhile and
+gives up after 20 seconds. `pam_authenticate` and `pam_acct_mgmt` are both
+required to succeed. An empty password is not tried.
+
+After a successful login charaWC sets `CHARAWC_AUTHENTICATED=1` in its own
+environment. `charactl restart` inherits it, so re-execing after an update does
+not ask for the password again. A new session, and a `charactl quit`, do.
+
+The setting is read when a session starts, so `charactl reload` does not put a
+prompt in front of an already running desktop; it takes effect the next time
+the session is started.
+
+The `lock` action (or `charactl lock`) puts the same prompt in front of a
+running session without stopping anything: applications keep running, every
+window is hidden, and they reappear where they were once the password is
+accepted. It works whether or not `login.enabled` is set, so a key binding can
+lock on demand even with the startup prompt disabled:
+
+```lua
+{ key = "mod+Escape", action = "lock" },
+```
+
+Building the prompt requires `libpam` (see [Dependencies](README.md#dependencies)). If
+the prompt cannot be shown at all -- no monitor, no user name, or the keyboard
+cannot be taken -- `charawc` exits rather than starting the session behind a
+screen that cannot be passed.
 
 ## Screen locking
 
