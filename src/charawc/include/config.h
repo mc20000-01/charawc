@@ -205,6 +205,8 @@ bool chara_tiling_promote(struct client *);
 bool chara_tiling_drop_at(struct client *, int32_t x, int32_t y);
 struct client *chara_tiling_at(int32_t x, int32_t y, struct swc_rectangle *cell);
 void chara_tiling_set_layout(struct screen *, uint8_t ws, enum tile_layout);
+/* Scrolling on, then back to the layout it replaced. */
+void chara_tiling_toggle_scrolling(struct screen *, uint8_t ws);
 void chara_tiling_cycle_layout(struct screen *, uint8_t ws, int direction);
 bool chara_tiling_master_count(struct screen *, uint8_t ws, int32_t delta);
 bool chara_tiling_master_ratio(struct screen *, uint8_t ws, int32_t percent);

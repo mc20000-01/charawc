@@ -1,7 +1,7 @@
 # Changelog
 
 ## 2026-12-13
-- `charawc` tiling: added the `scrolling` (niri-style) layout, with per-column widths, horizontal wheel scrolling and scroll-to-focus. Layouts switch at runtime without losing a window's order, weight, floating geometry or tiling membership. New `tiling.scrolling.width` and `tile_scrolling` command; `niri` is accepted as an alias.
+- `charawc` tiling: added the `scrolling` (niri-style) layout, with per-column widths, horizontal wheel scrolling and scroll-to-focus. Layouts switch at runtime without losing a window's order, weight, floating geometry or tiling membership. New `tiling.scrolling.width`, `tile_scrolling` and `tile_scrolling_toggle` commands; `niri` is accepted as an alias, and the toggle returns to the layout the workspace had before.
 - `charawc`: added a built-in login screen (`login.enabled`), drawn by the compositor over the loaded wallpaper and backed by PAM. It holds every client, bar, service and binding until authentication succeeds; no external locker or greeter is involved.
 - `charawc`: added the `lock` action, which locks a running session behind the same prompt, hiding windows while applications keep running, and shows them again after authentication.
 - `charawc`: added `--gen-config`, which writes a configuration using the connected monitors and an installed terminal.

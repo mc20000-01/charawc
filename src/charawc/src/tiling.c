@@ -919,6 +919,8 @@ chara_tiling_set_layout(struct screen *s, uint8_t ws, enum tile_layout layout)
 
 	if (!t || layout >= TILE_LAYOUT_LAST || t->layout == layout)
 		return;
+	if (layout == TILE_SCROLLING)
+		tile_ws_scroll_return(t, t->layout);
 	t->layout = layout;
 	/* Switching a workspace to scrolling must not hide the window the user
 	 * was looking at; the columns are wider than the viewport, and the
@@ -927,6 +929,19 @@ chara_tiling_set_layout(struct screen *s, uint8_t ws, enum tile_layout layout)
 	    wm.cur->ws == ws)
 		chara_tiling_reveal(wm.cur);
 	chara_tiling_dirty(s, ws);
+}
+
+/* On goes to scrolling; off goes back to the layout that was there before,
+ * not to the configured default, so a grid or a set of columns is not lost. */
+void
+chara_tiling_toggle_scrolling(struct screen *s, uint8_t ws)
+{
+	struct tile_ws *t = chara_tiling_ws(s, ws);
+
+	if (!t)
+		return;
+	chara_tiling_set_layout(s, ws, t->layout == TILE_SCROLLING
+	                                   ? t->scroll_return : TILE_SCROLLING);
 }
 
 void
@@ -1045,6 +1060,7 @@ chara_tiling_ws_reset(struct screen *s)
 		s->tiles[ws].master_count = config.tiling.master_count;
 		s->tiles[ws].column_ratio = config.tiling.column_ratio;
 		s->tiles[ws].scroll = 0;
+		tile_ws_scroll_return(&s->tiles[ws], config.tiling.layout);
 		s->tile_dirty[ws] = false;
 	}
 }

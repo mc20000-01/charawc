@@ -480,6 +480,30 @@ test_untiling_restores_the_window(void)
  * wrong the first time.
  */
 /* Windows open with whatever appearance.opacity says. */
+/* Super+N should give niri mode and take it away again, not cycle through
+ * every layout on the way back. */
+static void
+test_scrolling_toggle(void)
+{
+	struct tile_ws *t;
+
+	setup();
+	chara_tiling_set_layout(&screens[0], 1, TILE_GRID);
+	chara_tiling_toggle_scrolling(&screens[0], 1);
+	t = chara_tiling_ws(&screens[0], 1);
+	check("toggling niri mode switches to scrolling",
+	      t->layout == TILE_SCROLLING);
+	chara_tiling_toggle_scrolling(&screens[0], 1);
+	check("and toggling again returns to the layout it replaced",
+	      t->layout == TILE_GRID);
+
+	chara_tiling_set_layout(&screens[0], 1, TILE_COLUMNS);
+	chara_tiling_toggle_scrolling(&screens[0], 1);
+	chara_tiling_toggle_scrolling(&screens[0], 1);
+	check("the remembered layout is not always the configured one",
+	      t->layout == TILE_COLUMNS);
+}
+
 static void
 test_new_window_opacity(void)
 {
@@ -1100,6 +1124,7 @@ main(void)
 	test_monocle_focus_raises();
 	test_floating_focus_raises();
 	test_new_window_opacity();
+	test_scrolling_toggle();
 	test_login_gate_holds_new_windows();
 	test_monocle_cycles_with_the_directions();
 	test_rule_can_float_and_pin();

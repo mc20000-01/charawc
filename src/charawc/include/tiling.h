@@ -84,9 +84,13 @@ struct tile_ws {
 	 * and how far the content is scrolled to the right in pixels. */
 	double           column_ratio;   /* 0 < r <= 1 */
 	int32_t          scroll;
+	/* The layout to go back to when scrolling is toggled off. */
+	enum tile_layout scroll_return;
 };
 
 void tile_ws_init(struct tile_ws *);
+/* Set scroll_return, ignoring a value that would return to scrolling. */
+void tile_ws_scroll_return(struct tile_ws *, enum tile_layout);
 void tile_item_init(struct tile_item *);
 
 /*

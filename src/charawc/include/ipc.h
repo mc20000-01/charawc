@@ -34,6 +34,7 @@ enum cmd {
 	cmd_tile_resize_up, cmd_tile_resize_down,
 	cmd_tile_master, cmd_tile_columns, cmd_tile_rows,
 	cmd_tile_grid, cmd_tile_monocle, cmd_tile_scrolling,
+	cmd_tile_scrolling_toggle,
 	cmd_tile_layout_next, cmd_tile_layout_prev,
 	cmd_tile_master_count, cmd_tile_master_ratio,
 	/*

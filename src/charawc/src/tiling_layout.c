@@ -104,6 +104,19 @@ tile_ws_init(struct tile_ws *ws)
 	ws->master_count = 1;
 	ws->column_ratio = 0.5;
 	ws->scroll = 0;
+	ws->scroll_return = TILE_MASTER;
+}
+
+void
+tile_ws_scroll_return(struct tile_ws *ws, enum tile_layout layout)
+{
+	if (!ws)
+		return;
+	/* Returning to scrolling would make the toggle do nothing, so a
+	 * configuration whose default layout is scrolling falls back here. */
+	if (layout == TILE_SCROLLING || layout >= TILE_LAYOUT_LAST)
+		layout = TILE_MASTER;
+	ws->scroll_return = layout;
 }
 
 void

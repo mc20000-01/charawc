@@ -305,7 +305,9 @@ another layout scales it, so a column can be wider or narrower than the default.
 When the columns are wider than the viewport the content scrolls: the mouse
 wheel over the workspace moves it 60 pixels per notch, focusing a column with
 `focus_left`/`focus_right` brings it into view, and `tile_layout_next` back to
-another layout keeps every window's weight and place. Columns are not squeezed
+another layout keeps every window's weight and place. `tile_scrolling_toggle`
+switches to scrolling and back to whichever layout the workspace had before,
+so it can be bound as a one-key niri mode. Columns are not squeezed
 to fit, so with one window the remaining space is left empty -- this is the one
 layout that does not fill the workspace exactly. Vertical resizing does nothing
 here; a column is full height.
@@ -333,6 +335,7 @@ is not squeezed past it -- the fence stops there instead.
 | `tile_swap` | Trade places with the focused window. |
 | `tile_equalize` | Every window back to an equal share. |
 | `tile_master` `tile_columns` `tile_rows` `tile_grid` `tile_monocle` `tile_scrolling` | Switch this workspace's layout. `scrolling` is the niri-style layout. |
+| `tile_scrolling_toggle` | Toggle the niri-style layout, returning to the previous one. |
 | `tile_layout_next` `tile_layout_prev` | Step through them. |
 | `tile_master_count` | Change the master count by the given amount. |
 | `tile_master_ratio` | Change the master ratio by the given percentage. |
@@ -1007,6 +1010,7 @@ restore it first.
 | `tile_swap` | `<window>` — trades places with the focused one |
 | `tile_equalize` | — |
 | `tile_master`, `tile_columns`, `tile_rows`, `tile_grid`, `tile_monocle`, `tile_scrolling` | — |
+| `tile_scrolling_toggle` | — on, or back to the previous layout |
 | `tile_layout_next`, `tile_layout_prev` | — |
 | `tile_master_count` | `<change>` |
 | `tile_master_ratio` | `<percent>` |

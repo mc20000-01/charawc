@@ -59,6 +59,7 @@ const struct command commands[cmd_last] = {
 	[cmd_tile_grid]        = { "tile_grid", cmd_tile_grid, 0, false, "" },
 	[cmd_tile_monocle]     = { "tile_monocle", cmd_tile_monocle, 0, false, "" },
 	[cmd_tile_scrolling]   = { "tile_scrolling", cmd_tile_scrolling, 0, false, "" },
+	[cmd_tile_scrolling_toggle] = { "tile_scrolling_toggle", cmd_tile_scrolling_toggle, 0, false, "" },
 	[cmd_tile_layout_next] = { "tile_layout_next", cmd_tile_layout_next, 0, false, "" },
 	[cmd_tile_layout_prev] = { "tile_layout_prev", cmd_tile_layout_prev, 0, false, "" },
 	[cmd_tile_master_count] = { "tile_master_count", cmd_tile_master_count, 1, false, "<change>" },
@@ -420,6 +421,13 @@ chara_ipc_dispatch(const struct command *cmd, int argc, char **argv)
 		chara_tiling_set_layout(chara_active_screen(), chara_active_ws(),
 		                        layout_of(cmd->command));
 		return ok("%s", tile_layout_name(layout_of(cmd->command)));
+	case cmd_tile_scrolling_toggle: {
+		struct screen *s = chara_active_screen();
+		struct tile_ws *t = chara_tiling_ws(s, chara_active_ws());
+
+		chara_tiling_toggle_scrolling(s, chara_active_ws());
+		return ok("%s", t ? tile_layout_name(t->layout) : "");
+	}
 	case cmd_tile_layout_next:
 	case cmd_tile_layout_prev: {
 		struct screen *s = chara_active_screen();
