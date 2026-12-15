@@ -731,6 +731,7 @@ on_destroy(void *data)
 		wm.grab.client = NULL;
 	}
 	drag_forget(c);
+	chara_login_forget_client(c);
 	if (wm.running) chara_tiling_forget(c);
 	chara_forget_focus(c, NULL);
 	if (wm.cur == c)

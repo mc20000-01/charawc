@@ -641,6 +641,9 @@ handle_line(struct connection *conn, char *line)
 		if (commands[i].name && !strcmp(commands[i].name, argv[0])) {
 			cmd = &commands[i]; break;
 		}
+	if (cmd && chara_login_pending() && cmd->command != cmd_lock &&
+	    cmd->command != cmd_quit)
+		return queue_reply(conn, fail("the session is locked"));
 	status result = cmd ? chara_ipc_dispatch(cmd, argc - 1, argv + 1)
 	    : fail("unknown command: %s", argv[0]);
 	return queue_reply(conn, result);

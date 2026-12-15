@@ -29,6 +29,9 @@ void chara_login_resume(void);
 /* Tear the prompt down (quit, or a completed login). */
 void chara_login_finish(void);
 
+/* Drop a client the prompt was going to refocus, before it is freed. */
+void chara_login_forget_client(struct client *);
+
 /* Keep a window that maps before login out of sight, and show those again. */
 void chara_login_hold_window(struct client *);
 void chara_login_release_windows(void);

@@ -756,6 +756,15 @@ chara_login_finish(void)
 	swc_input_mode_end();
 }
 
+/* A window can close while the screen is locked; the prompt must not refocus
+ * the freed client when the password is accepted. */
+void
+chara_login_forget_client(struct client *c)
+{
+	if (login.previous_focus == c)
+		login.previous_focus = NULL;
+}
+
 void
 chara_login_hold_window(struct client *c)
 {

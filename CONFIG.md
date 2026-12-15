@@ -1134,21 +1134,23 @@ the prompt cannot be shown at all -- no monitor, no user name, or the keyboard
 cannot be taken -- `charawc` exits rather than starting the session behind a
 screen that cannot be passed.
 
-## Screen locking
+## External lockers
 
-charaWC implements `ext-session-lock-v1`, so any locker written for it --
-`swaylock`, `waylock`, `gtklock` -- works. There is no lock command built in;
-bind whichever you use:
-
-```lua
-{ key = "mod+shift+l", spawn = { "swaylock", "-f" } },
-```
-
-While the session is locked, windows are hidden, the wallpaper is painted
-black, and key bindings do nothing. Switching virtual terminal
+charaWC also implements `ext-session-lock-v1`, so a separate locker such as
+`swaylock`, `waylock` or `gtklock` can be used instead of the prompt above.
+While one of those holds the session, windows are hidden, the wallpaper is
+painted black, and key bindings do nothing. Switching virtual terminal
 (`Ctrl+Alt+F2`) is the deliberate exception, and is the way out if a locker
 crashes: a locker that dies does **not** unlock the session, which is the
 point of locking it.
+
+The built-in prompt (`charactl lock`, or the `lock` action) is the one that
+matches the bar and its session menu; reach for an external locker only if you
+want its look instead:
+
+```lua
+{ key = "mod+Escape", action = "lock" },
+```
 
 ## Idling
 
@@ -1158,7 +1160,7 @@ a while, which is what an idle daemon uses to lock or blank the screen:
 ```lua
 exec_once = {
     { argv = { "swayidle", "-w",
-               "timeout", "300", "swaylock -f",
+               "timeout", "300", "charactl lock",
                "timeout", "600", "charactl quit" } },
 },
 ```

@@ -42,6 +42,7 @@ static bool login_gate;
 bool chara_login_pending(void) { return login_gate; }
 void chara_login_hold_window(struct client *c)
 { if (login_gate) c->hidden_by_login = true; }
+void chara_login_forget_client(struct client *c) { (void)c; }
 
 /* Stubs: the window manager talks to swc and to the control socket. */
 static struct swc_screen *fullscreen_on;

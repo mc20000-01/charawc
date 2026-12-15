@@ -285,9 +285,9 @@ static void config_defaults(struct bar_config *config)
 	strcpy(config->volume_muted, "Muted");
 	strcpy(config->battery_format, "BAT %p%%");
 	strcpy(config->brightness_format, "BRI %p%%");
-	strcpy(config->session_lock_cmd, "swaylock -f");
+	strcpy(config->session_lock_cmd, "charactl lock");
 	strcpy(config->session_logout_cmd, "charactl quit");
-	strcpy(config->session_login_cmd, "kitty -e sh -lc 'echo Login: configure session.login_command; exec $SHELL'");
+	strcpy(config->session_login_cmd, "");
 	config->clock_interval = 1;
 	config->cpu_interval = 2;
 	config->memory_interval = 2;
@@ -2888,8 +2888,10 @@ static const char *notif_socket_path(void)
 }
 
 /* The session menu runs detached from the bar so the bar never waits on rofi.
- * Commands come from the config as argv, not pasted into a shell string, so
- * quotes and long values pass through intact. */
+ * The entries go to rofi on stdin and the chosen one comes back on stdout.
+ * Commands stay shell strings, like bar.session.* in the config; only the
+ * entries themselves are fixed here. "Login" appears only when a login
+ * command is configured, since a locked session is not a login. */
 static void session_menu(void)
 {
 	pid_t pid = fork();
@@ -2900,33 +2902,59 @@ static void session_menu(void)
 	if (pid != 0)
 		_exit(0);
 
-	int fds[2];
-	if (pipe(fds) != 0)
+	int to_rofi[2], from_rofi[2];
+	if (pipe(to_rofi) != 0)
+		_exit(1);
+	if (pipe(from_rofi) != 0)
 		_exit(1);
 	pid_t rofi = fork();
 	if (rofi == 0) {
 		int null = open("/dev/null", O_RDWR);
 		if (null >= 0) {
-			dup2(null, STDIN_FILENO);
 			dup2(null, STDERR_FILENO);
-			if (null > STDERR_FILENO)
+			if (null > STDERR_FILENO && null != to_rofi[0] && null != to_rofi[1] &&
+			    null != from_rofi[0] && null != from_rofi[1])
 				close(null);
 		}
-		dup2(fds[1], STDOUT_FILENO);
-		close(fds[0]);
-		if (fds[1] != STDOUT_FILENO)
-			close(fds[1]);
+		dup2(to_rofi[0], STDIN_FILENO);
+		dup2(from_rofi[1], STDOUT_FILENO);
+		if (to_rofi[0] != STDIN_FILENO) close(to_rofi[0]);
+		if (to_rofi[1] != STDIN_FILENO && to_rofi[1] != STDOUT_FILENO) close(to_rofi[1]);
+		if (from_rofi[0] != STDIN_FILENO && from_rofi[0] != STDOUT_FILENO) close(from_rofi[0]);
+		if (from_rofi[1] != STDOUT_FILENO) close(from_rofi[1]);
 		execlp("rofi", "rofi", "-dmenu", "-p", "Session", (char *)NULL);
 		_exit(127);
 	}
-	close(fds[1]);
+	close(to_rofi[0]);
+	close(from_rofi[1]);
+
+	char menu[128];
+	int menu_len = snprintf(menu, sizeof(menu),
+	                        "Lock\n%sLogout\nRestart charaWC\nReload config\n",
+	                        app.config.session_login_cmd[0] ? "Login\n" : "");
+	if (menu_len > 0) {
+		size_t done = 0;
+		size_t total = (size_t)menu_len < sizeof(menu) ? (size_t)menu_len
+		                                               : sizeof(menu) - 1;
+		while (done < total) {
+			ssize_t written = write(to_rofi[1], menu + done, total - done);
+			if (written < 0) {
+				if (errno == EINTR) continue;
+				break;
+			}
+			if (!written) break;
+			done += (size_t)written;
+		}
+	}
+	close(to_rofi[1]);
+
 	char choice[64] = {0};
 	size_t len = 0;
 	ssize_t n;
 	while (len + 1 < sizeof(choice) &&
-	       (n = read(fds[0], choice + len, sizeof(choice) - 1 - len)) > 0)
+	       (n = read(from_rofi[0], choice + len, sizeof(choice) - 1 - len)) > 0)
 		len += (size_t)n;
-	close(fds[0]);
+	close(from_rofi[0]);
 	if (rofi > 0)
 		while (waitpid(rofi, NULL, 0) < 0 && errno == EINTR)
 			;
@@ -2936,10 +2964,10 @@ static void session_menu(void)
 	const char *cmd = NULL;
 	if (!strcmp(choice, "Lock"))
 		cmd = app.config.session_lock_cmd[0] ? app.config.session_lock_cmd
-		                                     : "loginctl lock-session";
+		                                     : "charactl lock";
 	else if (!strcmp(choice, "Login"))
 		cmd = app.config.session_login_cmd[0] ? app.config.session_login_cmd
-		                                      : "true";
+		                                      : NULL;
 	else if (!strcmp(choice, "Logout"))
 		cmd = app.config.session_logout_cmd[0] ? app.config.session_logout_cmd
 		                                       : "charactl quit";
