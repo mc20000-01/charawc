@@ -809,9 +809,9 @@ static int nextTimeoutMs(void) {
     if (n->closed || n->timeoutMs == 0) continue;
     if (n->expireMs < next) next = n->expireMs;
   }
-  if (next == UINT64_MAX) return 1000;
+  if (next == UINT64_MAX) return -1;
   if (next <= now) return 0;
-  if (next - now > 1000) return 1000;
+  if (next - now > INT32_MAX) return INT32_MAX;
   return (int)(next - now);
 }
 

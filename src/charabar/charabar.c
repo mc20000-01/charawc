@@ -2436,6 +2436,7 @@ static const struct zwlr_foreign_toplevel_manager_v1_listener toplevel_manager_l
 };
 
 static void notif_send(const char *msg);
+static void session_menu(void);
 static void pointer_enter(void *data, struct wl_pointer *pointer,
 		uint32_t serial, struct wl_surface *surface, wl_fixed_t sx, wl_fixed_t sy)
 {
@@ -2479,14 +2480,7 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
 		} else if (hit->type == HIT_NOTIFICATIONS && button == BTN_RIGHT) {
 			notif_send("dismiss-all");
 		} else if (hit->type == HIT_SESSION && button == BTN_LEFT) {
-			char cmd[1024];
-			snprintf(cmd, sizeof(cmd),
-				"sh -c 'choice=$(printf \"Lock\\nLogin\\nLogout\\nRestart charaWC\\nReload config\\n\" | rofi -dmenu -p Session 2>/dev/null); "
-				"case \"$choice\" in Lock) %s ;; Login) %s ;; Logout) %s ;; \"Restart charaWC\") charactl restart ;; \"Reload config\") charactl reload ;; esac' &",
-				app.config.session_lock_cmd[0] ? app.config.session_lock_cmd : "loginctl lock-session",
-				app.config.session_login_cmd[0] ? app.config.session_login_cmd : "true",
-				app.config.session_logout_cmd[0] ? app.config.session_logout_cmd : "charactl quit");
-			(void)system(cmd);
+			session_menu();
 		} else if (hit->type == HIT_TOPLEVEL && hit->toplevel->proxy) {
 			if (button == BTN_LEFT) {
 				if (hit->toplevel->minimized)
@@ -2893,6 +2887,72 @@ static const char *notif_socket_path(void)
 	return path;
 }
 
+/* The session menu runs detached from the bar so the bar never waits on rofi.
+ * Commands come from the config as argv, not pasted into a shell string, so
+ * quotes and long values pass through intact. */
+static void session_menu(void)
+{
+	pid_t pid = fork();
+	if (pid != 0)
+		return;
+	setsid();
+	pid = fork();
+	if (pid != 0)
+		_exit(0);
+
+	int fds[2];
+	if (pipe(fds) != 0)
+		_exit(1);
+	pid_t rofi = fork();
+	if (rofi == 0) {
+		int null = open("/dev/null", O_RDWR);
+		if (null >= 0) {
+			dup2(null, STDIN_FILENO);
+			dup2(null, STDERR_FILENO);
+			if (null > STDERR_FILENO)
+				close(null);
+		}
+		dup2(fds[1], STDOUT_FILENO);
+		close(fds[0]);
+		if (fds[1] != STDOUT_FILENO)
+			close(fds[1]);
+		execlp("rofi", "rofi", "-dmenu", "-p", "Session", (char *)NULL);
+		_exit(127);
+	}
+	close(fds[1]);
+	char choice[64] = {0};
+	size_t len = 0;
+	ssize_t n;
+	while (len + 1 < sizeof(choice) &&
+	       (n = read(fds[0], choice + len, sizeof(choice) - 1 - len)) > 0)
+		len += (size_t)n;
+	close(fds[0]);
+	if (rofi > 0)
+		while (waitpid(rofi, NULL, 0) < 0 && errno == EINTR)
+			;
+	while (len > 0 && (choice[len - 1] == '\n' || choice[len - 1] == '\r'))
+		choice[--len] = '\0';
+
+	const char *cmd = NULL;
+	if (!strcmp(choice, "Lock"))
+		cmd = app.config.session_lock_cmd[0] ? app.config.session_lock_cmd
+		                                     : "loginctl lock-session";
+	else if (!strcmp(choice, "Login"))
+		cmd = app.config.session_login_cmd[0] ? app.config.session_login_cmd
+		                                      : "true";
+	else if (!strcmp(choice, "Logout"))
+		cmd = app.config.session_logout_cmd[0] ? app.config.session_logout_cmd
+		                                       : "charactl quit";
+	else if (!strcmp(choice, "Restart charaWC"))
+		cmd = "charactl restart";
+	else if (!strcmp(choice, "Reload config"))
+		cmd = "charactl reload";
+	if (!cmd)
+		_exit(0);
+	execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+	_exit(127);
+}
+
 static void notif_send(const char *msg)
 {
 	int fd;
@@ -2912,7 +2972,30 @@ static void notif_send(const char *msg)
 
 static bool update_notifications(void)
 {
-	FILE *f = fopen(notif_state_path(), "re");
+	static bool have_stat;
+	static struct stat cached;
+	struct stat st;
+	const char *path = notif_state_path();
+
+	/* Only read the state file when it changed; stat is cheap, open is not. */
+	if (stat(path, &st) != 0) {
+		if (!have_stat)
+			return false;
+		have_stat = false;
+		if (strcmp(app.notif_text, "N 0") == 0)
+			return false;
+		snprintf(app.notif_text, sizeof(app.notif_text), "N 0");
+		return true;
+	}
+	if (have_stat && st.st_dev == cached.st_dev &&
+	    st.st_ino == cached.st_ino && st.st_size == cached.st_size &&
+	    st.st_mtim.tv_sec == cached.st_mtim.tv_sec &&
+	    st.st_mtim.tv_nsec == cached.st_mtim.tv_nsec)
+		return false;
+	cached = st;
+	have_stat = true;
+
+	FILE *f = fopen(path, "re");
 	char line[256];
 	unsigned visible = 0, unseen = 0;
 	char next[64];

@@ -31,6 +31,8 @@ SRC   = src/charawc.c src/window.c src/border.c src/ipc.c \
         src/config.c src/bindings.c src/startup.c src/session.c src/wallpaper.c \
         src/genconfig.c src/login.c src/login_pam.c src/log.c src/tiling.c src/tiling_layout.c \
         src/overview.c src/overview_layout.c
+BUILD := build
+OBJ   = $(patsubst src/%.c,$(BUILD)/%.o,$(SRC))
 HDR   = $(wildcard include/*.h)
 SWC_HDR = $(wildcard $(shell $(PKG_CONFIG) --variable=includedir swc)/swc.h)
 SWC_LIB = $(wildcard $(shell $(PKG_CONFIG) --variable=libdir swc)/libswc.so)
@@ -60,10 +62,16 @@ FORCE:
 	$(file >$@.next,$(BUILD_CONFIG))
 	@if cmp -s $@.next $@; then rm -f $@.next; else mv -f $@.next $@; fi
 
-charawc: $(SRC) $(HDR) $(SWC_HDR) $(SWC_LIB) Makefile .png-$(PNG) .build-config
+charawc: $(OBJ) $(SWC_LIB) Makefile .png-$(PNG) .build-config
 	@$(PKG_CONFIG) --atleast-version=5.2 "$(LUA_PKG)" || \
 	  { echo "Lua 5.2+ development files are required; set LUA_PKG" >&2; exit 1; }
-	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $(SRC) $(LDLIBS)
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $(OBJ) $(LDLIBS)
+
+$(BUILD)/%.o: src/%.c $(HDR) $(SWC_HDR) Makefile .png-$(PNG) .build-config | $(BUILD)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
+
+$(BUILD):
+	mkdir -p $@
 
 charactl: src/charactl.c Makefile .build-config
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/charactl.c -lX11
@@ -109,4 +117,4 @@ test/login_pam_test: test/login_pam_test.c src/login_pam.c include/login_pam.h M
 	  $(shell $(PKG_CONFIG) --libs pam)
 
 clean:
-	rm -f charawc charactl .png-* .build-config .build-config.next $(TESTS)
+	rm -rf charawc charactl $(BUILD) .png-* .build-config .build-config.next $(TESTS)

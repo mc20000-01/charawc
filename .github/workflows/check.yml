@@ -14,7 +14,8 @@ jobs:
             wayland-protocols libwayland-dev libpixman-1-dev libxkbcommon-dev \
             libdrm-dev libinput-dev libudev-dev libgbm-dev libegl1-mesa-dev \
             libgles2-mesa-dev libxcursor-dev libfontconfig-dev libfreetype-dev \
-            libcairo2-dev libpango1.0-dev liblua5.4-dev zlib1g-dev
+            libcairo2-dev libpango1.0-dev liblua5.4-dev zlib1g-dev \
+            libpam0g-dev libsystemd-dev libx11-dev
           python3 -m venv .ci-tools
           .ci-tools/bin/pip install 'meson>=1.8.0'
       - name: Install the protocol XML required by this stack

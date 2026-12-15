@@ -67,14 +67,15 @@ not restarted.
 ## Dependencies
 
 Build tools: a C11 compiler, `make`, `meson`, `ninja`, `pkg-config`,
-`wayland-scanner` and `wayland-protocols`.
+`wayland-scanner` and `wayland-protocols` >= 1.49 (charabar needs
+`staging/ext-workspace/ext-workspace-v1.xml`, which older releases lack).
 
 Libraries:
 
 ```
 wayland  pixman  libxkbcommon  libdrm  libinput  libudev
-libgbm  libEGL  libGLESv2  libXcursor  fontconfig  freetype
-cairo  pangocairo  libpam  lua >= 5.2
+libgbm  libEGL  libGLESv2  libXcursor  libX11  fontconfig  freetype
+cairo  pangocairo  libpam  libsystemd  lua >= 5.2
 ```
 
 On Void Linux:
@@ -83,13 +84,17 @@ On Void Linux:
 xbps-install base-devel meson ninja pkg-config wayland-devel \
     wayland-protocols pixman-devel libxkbcommon-devel libdrm-devel \
     libinput-devel eudev-libudev-devel libgbm-devel libglvnd-devel \
-    libXcursor-devel fontconfig-devel freetype-devel cairo-devel \
-    pango-devel linux-pam-devel lua52-devel
+    libXcursor-devel libX11-devel fontconfig-devel freetype-devel cairo-devel \
+    pango-devel linux-pam-devel systemd-devel lua52-devel
 ```
 
 At runtime charaWC also needs `elogind` or `systemd` to provide
 `XDG_RUNTIME_DIR`, `xkeyboard-config` for keymaps, and a terminal emulator —
 the starter configuration binds Super+Return to [foot](https://codeberg.org/dnkl/foot).
+The bar and compositor also call these helper programs when the matching
+feature is used: `rofi` (session menu), `wpctl` (volume module),
+`notify-send` (configuration error notice), `loginctl` (session lock) and
+`charactl` (restart, reload and quit).
 
 Optional: `dbus` for desktop portals and a polkit agent, PipeWire for audio,
 `xorg-server-xwayland` for X11 clients, and libspng for PNG wallpapers.

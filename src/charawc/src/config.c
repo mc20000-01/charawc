@@ -1593,7 +1593,9 @@ chara_config_load(struct config *cfg, const char *path)
 		 * image; let it hand over what it already decoded. */
 		const struct wallpaper *reuse =
 		    cfg == &config ? NULL : &config.wallpaper;
-		ok = chara_wallpaper_load(&cfg->wallpaper, cfg->wallpaper.path, reuse);
+		/* A bad or missing wallpaper is decorative: warn and keep the
+		 * solid background rather than rejecting the whole configuration. */
+		(void)chara_wallpaper_load(&cfg->wallpaper, cfg->wallpaper.path, reuse);
 	}
 	return ok;
 }
