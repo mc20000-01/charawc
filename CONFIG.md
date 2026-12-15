@@ -38,7 +38,9 @@ TTY=/dev/tty3 ./run.sh
 ```
 
 Logs are written under `~/.config/charawc/log/`: `session.log` from a login,
-`run.log` from `run.sh`. The previous login is kept as `session.log.previous`.
+`run.log` from `run.sh`, and `update.log` from `update.sh`. The previous login
+and run are kept as `session.log.previous` and `run.log.previous`. charaWC
+logs timestamps and its startup, restart and shutdown reasons to `run.log`.
 
 Check a configuration without starting anything:
 
@@ -180,13 +182,14 @@ guarantee. Use `charactl reload` for configuration changes that do not need
 a new binary.
 
 A configuration that does not parse stops the restart before any client is
-disconnected. `update.sh` writes the same snapshot to
+disconnected. `update.sh` writes its steps and results to
+`~/.config/charawc/log/update.log`. If the running charaWC predates in-place
+restart, `update.sh` writes the same snapshot to
 `$XDG_RUNTIME_DIR/charawc-update-<pid>.state` and runs the detached restart,
-logging it to `~/.config/charawc/log/update-restart.log`. That path is used
-for a one-time restart from a charaWC that predates in-place restart, and it
-also relaunches the session's direct client processes because the old binary
-can neither re-exec nor hand off its clients. If the snapshot or the restart
-cannot be reached, the running session is left alone.
+logging its output to the same `update.log`. That path also relaunches the
+session's direct client processes because the old binary can neither re-exec
+nor hand off its clients. If the snapshot or the restart cannot be reached,
+the running session is left alone.
 
 A restart loads `config.lua` again before it disconnects anything, so a broken
 edit stops it early. `exec_once` commands are not run again for services that

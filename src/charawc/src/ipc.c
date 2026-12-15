@@ -556,6 +556,7 @@ chara_ipc_dispatch(const struct command *cmd, int argc, char **argv)
 			return fail("already locked, or no monitor to show the prompt on");
 		return ok("");
 	case cmd_quit:
+		_inf("shutdown: quit requested over IPC");
 		chara_stop();
 		return ok("");
 	default:

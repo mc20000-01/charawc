@@ -14,6 +14,13 @@ TTY=${TTY:-/dev/tty2}
 LOGDIR=${XDG_CONFIG_HOME:-$HOME/.config}/charawc/log
 LOG=$LOGDIR/run.log
 mkdir -p -- "$LOGDIR"
+# Keep the previous run for crash and restart diagnosis instead of truncating it.
+[ -f "$LOG" ] && mv -f -- "$LOG" "$LOG.previous"
+{
+	printf '=== run.sh %s tty=%s' "$(date -Iseconds)" "$TTY"
+	for arg in "$@"; do printf ' %s' "$arg"; done
+	printf ' ===\n'
+} > "$LOG"
 
 CHARAWC=$ROOT/src/charawc/charawc
 # charaWC launches charabar and charanotif by name, so the build tree goes
@@ -34,7 +41,7 @@ fi
 # Keep the usual home directory for charaWC and everything it starts.
 cd "$HOME"
 
-if ! "$CHARAWC" -C "$@" >"$LOG" 2>&1; then
+if ! "$CHARAWC" -C "$@" >>"$LOG" 2>&1; then
 	cat "$LOG" >&2
 	echo "run.sh: configuration check failed; the VT was not switched." >&2
 	exit 1
@@ -54,6 +61,7 @@ trap 'rm -f -- "$status_file"' EXIT INT TERM
 	tee -a "$LOG"
 status=$(cat -- "$status_file" 2>/dev/null || echo 1)
 [ -n "$status" ] || status=1
+printf '%s run.sh: charaWC exited with status %s\n' "$(date -Iseconds)" "$status" >> "$LOG"
 if [ "$status" -ne 0 ]; then
 	echo "run.sh: charaWC exited with status $status; see $LOG" >&2
 fi

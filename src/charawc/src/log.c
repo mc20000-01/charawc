@@ -1,6 +1,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include <swc.h>
 #include <wayland-server.h>
@@ -13,6 +14,13 @@ extern struct wm wm;
 static void
 emit(FILE *out, const char *prefix, const char *msg, va_list list)
 {
+	time_t now = time(NULL);
+	struct tm tm;
+	char stamp[32];
+
+	if (localtime_r(&now, &tm) &&
+	    strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tm))
+		fprintf(out, "%s ", stamp);
 	fputs(prefix, out);
 	vfprintf(out, msg, list);
 	fputc('\n', out);

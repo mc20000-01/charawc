@@ -995,9 +995,12 @@ chara_request_reload(void)
 void
 chara_request_restart(void)
 {
-	if (restart_queued || !restart_source)
+	if (restart_queued || !restart_source) {
+		_wrn("restart: request ignored (already queued or not ready)");
 		return;
+	}
 	restart_queued = true;
+	_inf("restart: requested; handing off in 50 ms");
 	/* Long enough for charactl to read the reply before exec closes the
 	 * control socket. */
 	wl_event_source_timer_update(restart_source, 50);
@@ -1020,18 +1023,20 @@ restart_now(void *data)
 	(void)data;
 	restart_queued = false;
 	if (!argv0 || socket_fd < 0 || launch_fd < 0) {
-		_wrn("restart: this session was not started by swc-launch");
+		_wrn("restart: stopped: this session was not started by swc-launch");
 		return 0;
 	}
+	_inf("restart: pid=%d starting handoff on %s", (int)getpid(),
+	     socket_name[0] ? socket_name : "?");
 
 	/* Check first: a typo must not be the reason the session goes away. */
 	struct config next;
 	if (!chara_config_init(&next)) {
-		_wrn("restart: out of memory");
+		_wrn("restart: stopped: out of memory");
 		return 0;
 	}
 	if (!chara_config_load(&next, config_path)) {
-		_wrn("restart: keeping the running configuration");
+		_wrn("restart: stopped: keeping the running configuration");
 		chara_config_finish(&next);
 		return 0;
 	}
@@ -1045,7 +1050,7 @@ restart_now(void *data)
 	else
 		_wrn("restart: couldn't record window positions");
 	if (!chara_startup_save(state)) {
-		_wrn("restart: couldn't record the running startup commands");
+		_wrn("restart: stopped: couldn't record the running startup commands");
 		unsetenv(CHARAWC_SESSION_STATE);
 		unlink(window_state);
 		return 0;
@@ -1076,10 +1081,10 @@ restart_now(void *data)
 		args[n++] = config_path;
 	}
 	args[n] = NULL;
+	_inf("restart: exec %s with session state %s", args[0], state);
 	execvp(args[0], args);
 	unlink(state);
-	fprintf(stderr, "restart: couldn't execute %s: %s\n", args[0],
-	        strerror(errno));
+	_wrn("restart: exec failed for %s: %s", args[0], strerror(errno));
 	_exit(1);
 }
 
@@ -1096,7 +1101,9 @@ chara_stop(void)
 static int
 on_signal(int number, void *data)
 {
-	(void)number, (void)data;
+	(void)data;
+	_inf("shutdown: received signal %d (%s)", number,
+	     number == SIGINT ? "SIGINT" : number == SIGTERM ? "SIGTERM" : "other");
 	chara_stop();
 	return 0;
 }
@@ -1125,6 +1132,11 @@ setup(void)
 	wl_list_init(&wm.clients);
 	wl_list_init(&wm.screens);
 	wm.running = true;
+	_inf("startup: pid=%d argv0=%s restart=%s legacy=%s config=%s",
+	     (int)getpid(), argv0 ? argv0 : "?",
+	     getenv(CHARA_RESTARTED) ? "yes" : "no",
+	     getenv(CHARAWC_RESTORE_LEGACY) ? "yes" : "no",
+	     config_path ? config_path : "defaults");
 
 	wm.dpy = wl_display_create();
 	if (!wm.dpy)
@@ -1356,8 +1368,13 @@ main(int argc, char **argv)
 
 	wl_display_run(wm.dpy);
 	/* swc can end the loop itself (Ctrl+Alt+Backspace), without chara_stop. */
+	if (wm.running)
+		_wrn("shutdown: display loop ended without a stop request");
+	else
+		_inf("shutdown: display loop ended after a stop request");
 	wm.running = false;
 
+	_inf("shutdown: cleaning up");
 	cleanup();
 	/* SWC destroys clients and outputs through our handlers. Their manager
 	 * state, including decorations and binding userdata, must stay alive
@@ -1368,5 +1385,6 @@ main(int argc, char **argv)
 	chara_bindings_finish();
 	wl_display_destroy(wm.dpy);
 	free(config_path);
+	_inf("shutdown: exit complete");
 	return 0;
 }
