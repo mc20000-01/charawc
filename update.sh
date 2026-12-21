@@ -218,11 +218,11 @@ if command -v setsid >/dev/null 2>&1; then
 		sleep 1
 		if [ -n "$state" ]; then
 			echo "$(stamp) update.sh: helper: launching run.sh on $tty with $state" >> "$log"
-			WLD_DRM_DUMB=1 TTY="$tty" CHARAWC_SESSION_STATE="$state" \
+			TTY="$tty" CHARAWC_SESSION_STATE="$state" \
 				CHARAWC_RESTORE_LEGACY=1 "$root/run.sh"
 		else
 			echo "$(stamp) update.sh: helper: launching run.sh on $tty" >> "$log"
-			WLD_DRM_DUMB=1 TTY="$tty" "$root/run.sh"
+			TTY="$tty" "$root/run.sh"
 		fi
 		status=$?
 		echo "$(stamp) update.sh: helper: run.sh exited with status $status" >> "$log"
@@ -241,11 +241,11 @@ else
 		sleep 1
 		if [ -n "$state" ]; then
 			echo "$(stamp) update.sh: helper: launching run.sh on $tty with $state" >> "$log"
-			WLD_DRM_DUMB=1 TTY="$tty" CHARAWC_SESSION_STATE="$state" \
+			TTY="$tty" CHARAWC_SESSION_STATE="$state" \
 				CHARAWC_RESTORE_LEGACY=1 "$root/run.sh"
 		else
 			echo "$(stamp) update.sh: helper: launching run.sh on $tty" >> "$log"
-			WLD_DRM_DUMB=1 TTY="$tty" "$root/run.sh"
+			TTY="$tty" "$root/run.sh"
 		fi
 		status=$?
 		echo "$(stamp) update.sh: helper: run.sh exited with status $status" >> "$log"
