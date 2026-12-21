@@ -321,13 +321,13 @@ def loadPalette(path):
   roles.setdefault('bg', colors['canvas'])
   roles.setdefault('bgAlt', colors['surface'])
   roles.setdefault('bgRaised', '#141418')
-  roles.setdefault('fg', '#efe7f2')
-  roles.setdefault('fgMuted', colors['lilac'])
+  roles.setdefault('fg', '#f6f1f8')
+  roles.setdefault('fgMuted', '#d6c3dc')
   roles.setdefault('accent', colors['primary'])
   roles.setdefault('accentAlt', colors['secondary'])
   roles.setdefault('accentDeep', colors['deep'])
   roles.setdefault('accentVivid', colors['vivid'])
-  roles.setdefault('border', '#2a2633')
+  roles.setdefault('border', '#3a3443')
   roles.setdefault('borderFocus', colors['primary'])
   roles.setdefault('danger', colors['magenta'])
   roles.setdefault('success', colors['mint'])
@@ -1054,103 +1054,102 @@ def generateIcons(p, themeRoot):
                 lucideSvg(lucideName, color))
   writeFile(iconDir / 'index.theme', sandIndexTheme())
 
-def cursorStroke(path, c, width=1.6, outline=3.4):
+def cursorStroke(path, c, width=1.4, outline=2.8):
   return (f'<path d="{path}" fill="none" stroke="{c["bg"]}" stroke-width="{outline}" '
           'stroke-linecap="round" stroke-linejoin="round"/>'
           f'<path d="{path}" fill="none" stroke="{c["fg"]}" stroke-width="{width}" '
           'stroke-linecap="round" stroke-linejoin="round"/>')
 
 def cursorArrow(c):
-  return (f'<path d="M3.5 2 L3.5 18.6 L7.9 14.4 L10.5 20.9 L13.8 19.5 '
-          f'L11.2 13.3 L17.8 12.9 Z" fill="{c["fg"]}" stroke="{c["bg"]}" '
-          'stroke-width="1.1" stroke-linejoin="round"/>')
+  return (f'<path d="M4 2.5 L4 18 L7.9 14.1 L10.5 20.3 L13.2 19.2 '
+          f'L10.6 13.1 L16.8 12.8 Z" fill="{c["fg"]}" stroke="{c["bg"]}" '
+          'stroke-width="1" stroke-linejoin="round"/>')
 
 def cursorSpinner(c):
   radius = 2.8
-  return (f'<circle cx="18.5" cy="18.5" r="3.6" fill="{c["bg"]}" '
-          f'stroke="{c["bg"]}" stroke-width="1"/>'
+  return (f'<circle cx="18.5" cy="18.5" r="3.4" fill="none" '
+          f'stroke="{c["bg"]}" stroke-width="2.2"/>'
           f'<path d="M18.5 {18.5 - radius} A{radius} {radius} 0 1 1 {18.5 - radius} 18.5" '
-          f'fill="none" stroke="{c["accent"]}" stroke-width="1.8" stroke-linecap="round"/>')
+          f'fill="none" stroke="{c["fg"]}" stroke-width="1.4" stroke-linecap="round"/>')
 
 def cursorWatch(c):
-  hand = 'M12 7.2 V12 L15.3 14'
-  return (f'<circle cx="12" cy="12" r="8.2" fill="none" stroke="{c["bg"]}" stroke-width="3.4"/>'
-          f'<circle cx="12" cy="12" r="8.2" fill="none" stroke="{c["fg"]}" stroke-width="1.6"/>'
-          f'<path d="{hand}" fill="none" stroke="{c["bg"]}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>'
-          f'<path d="{hand}" fill="none" stroke="{c["accent"]}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'
-          f'<path d="M12 2.8 V4.4 M12 19.6 V21.2 M2.8 12 H4.4 M19.6 12 H21.2" stroke="{c["fg"]}" stroke-width="1.4" stroke-linecap="round"/>')
+  hand = 'M12 7.4 V12 L15.1 14'
+  return (f'<circle cx="12" cy="12" r="7.8" fill="none" stroke="{c["bg"]}" stroke-width="3.2"/>'
+          f'<circle cx="12" cy="12" r="7.8" fill="none" stroke="{c["fg"]}" stroke-width="1.4"/>'
+          f'<path d="{hand}" fill="none" stroke="{c["bg"]}" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>'
+          f'<path d="{hand}" fill="none" stroke="{c["fg"]}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>')
 
 def cursorText(c):
-  return cursorStroke('M7.5 4.5 H16.5 M12 4.5 V19.5 M7.5 19.5 H16.5', c, 1.5, 3.2)
+  return cursorStroke('M8 4.5 H16 M12 4.5 V19.5 M8 19.5 H16', c, 1.3, 2.8)
 
 def cursorHand(c):
-  path = ('M10.2 3.4 a1.7 1.7 0 0 1 3.4 0 V10.6 h0.4 V4.8 '
-          'a1.7 1.7 0 0 1 3.4 0 V11 h0.4 V6.6 a1.7 1.7 0 0 1 3.4 0 V15 '
-          'c0 4.1-2.9 6.8-6.9 6.8 h-1.5 c-2.1 0-3.8-1-4.8-3 L4.6 14.9 '
-          'a1.7 1.7 0 0 1 2.9-1.8 L10.2 16.2 Z')
+  path = ('M10.2 3.4 a1.6 1.6 0 0 1 3.2 0 V10.4 h0.5 V4.8 '
+          'a1.6 1.6 0 0 1 3.2 0 V10.8 h0.5 V6.6 a1.6 1.6 0 0 1 3.2 0 V15 '
+          'c0 3.9-2.8 6.5-6.6 6.5 h-1.4 c-2 0-3.6-0.9-4.6-2.8 L4.9 15 '
+          'a1.6 1.6 0 0 1 2.8-1.7 L10.2 16 Z')
   return (f'<path d="{path}" fill="{c["fg"]}" stroke="{c["bg"]}" '
-          'stroke-width="1.1" stroke-linejoin="round"/>')
+          'stroke-width="1" stroke-linejoin="round"/>')
 
 def cursorCrosshair(c):
-  return cursorStroke('M12 3 V8.4 M12 15.6 V21 M3 12 H8.4 M15.6 12 H21', c, 1.6, 3.2)
+  return cursorStroke('M12 3 V8.6 M12 15.4 V21 M3 12 H8.6 M15.4 12 H21', c, 1.4, 2.8)
 
 def cursorHelp(c):
-  return (f'<circle cx="12" cy="12" r="8.2" fill="none" stroke="{c["bg"]}" stroke-width="3.4"/>'
-          f'<circle cx="12" cy="12" r="8.2" fill="none" stroke="{c["fg"]}" stroke-width="1.6"/>'
-          f'<path d="M9.7 9.8 a2.4 2.4 0 1 1 3.4 2.2 c-.7 0.3-1.1 0.9-1.1 1.7" '
-          f'fill="none" stroke="{c["fg"]}" stroke-width="1.7" stroke-linecap="round"/>'
-          f'<circle cx="12" cy="16.6" r="0.9" fill="{c["fg"]}"/>')
+  return (f'<circle cx="12" cy="12" r="7.8" fill="none" stroke="{c["bg"]}" stroke-width="3.2"/>'
+          f'<circle cx="12" cy="12" r="7.8" fill="none" stroke="{c["fg"]}" stroke-width="1.4"/>'
+          f'<path d="M9.9 9.9 a2.2 2.2 0 1 1 3.1 2 c-.6 0.3-1 0.8-1 1.5" '
+          f'fill="none" stroke="{c["fg"]}" stroke-width="1.5" stroke-linecap="round"/>'
+          f'<circle cx="12" cy="16.4" r="0.8" fill="{c["fg"]}"/>')
 
 def cursorContextMenu(c):
-  rect = (f'<rect x="3" y="3" width="11" height="13" rx="2.2" fill="none" '
-          f'stroke="{c["bg"]}" stroke-width="3.2"/>'
-          f'<rect x="3" y="3" width="11" height="13" rx="2.2" fill="none" '
-          f'stroke="{c["fg"]}" stroke-width="1.5"/>')
-  lines = (f'<path d="M6 7 H11.5 M6 10 H11.5 M6 13 H9.8" fill="none" '
-           f'stroke="{c["fg"]}" stroke-width="1.4" stroke-linecap="round"/>')
+  rect = (f'<rect x="3.2" y="3.2" width="10.6" height="12.6" rx="2" fill="none" '
+          f'stroke="{c["bg"]}" stroke-width="3"/>'
+          f'<rect x="3.2" y="3.2" width="10.6" height="12.6" rx="2" fill="none" '
+          f'stroke="{c["fg"]}" stroke-width="1.3"/>')
+  lines = (f'<path d="M6 7 H11.2 M6 9.8 H11.2 M6 12.6 H9.6" fill="none" '
+           f'stroke="{c["fg"]}" stroke-width="1.2" stroke-linecap="round"/>')
   return rect + lines
 
 def cursorMove(c):
-  body = cursorStroke('M12 3 V21 M3 12 H21', c, 1.6, 3.2)
+  body = cursorStroke('M12 3.4 V20.6 M3.4 12 H20.6', c, 1.4, 2.8)
   tips = [
-    'M12 1.6 L8.7 5.9 H15.3 Z',
-    'M12 22.4 L8.7 18.1 H15.3 Z',
-    'M1.6 12 L5.9 8.7 V15.3 Z',
-    'M22.4 12 L18.1 8.7 V15.3 Z',
+    'M12 2 L9 5.6 H15 Z',
+    'M12 22 L9 18.4 H15 Z',
+    'M2 12 L5.6 9 V15 Z',
+    'M22 12 L18.4 9 V15 Z',
   ]
   for tip in tips:
     body += (f'<path d="{tip}" fill="{c["fg"]}" stroke="{c["bg"]}" '
-             'stroke-width="1.1" stroke-linejoin="round"/>')
+             'stroke-width="1" stroke-linejoin="round"/>')
   return body
 
 def cursorNotAllowed(c):
-  return (f'<circle cx="12" cy="12" r="8.2" fill="none" stroke="{c["bg"]}" stroke-width="3.4"/>'
-          f'<circle cx="12" cy="12" r="8.2" fill="none" stroke="{c["fg"]}" stroke-width="1.6"/>'
-          + cursorStroke('M6.2 17.8 L17.8 6.2', c, 1.6, 3.2))
+  return (f'<circle cx="12" cy="12" r="7.8" fill="none" stroke="{c["bg"]}" stroke-width="3.2"/>'
+          f'<circle cx="12" cy="12" r="7.8" fill="none" stroke="{c["fg"]}" stroke-width="1.4"/>'
+          + cursorStroke('M6.5 17.5 L17.5 6.5', c, 1.4, 2.8))
 
 def cursorCopy(c):
-  return (f'<path d="M5 15 V6.5 a2 2 0 0 1 2-2 H15.5" fill="none" stroke="{c["bg"]}" stroke-width="3.2" stroke-linecap="round"/>'
-          f'<path d="M5 15 V6.5 a2 2 0 0 1 2-2 H15.5" fill="none" stroke="{c["fg"]}" stroke-width="1.5" stroke-linecap="round"/>'
-          f'<rect x="8.5" y="8.5" width="11" height="11" rx="2" fill="{c["bg"]}" stroke="{c["bg"]}" stroke-width="3"/>'
-          f'<rect x="8.5" y="8.5" width="11" height="11" rx="2" fill="{c["bg"]}" stroke="{c["fg"]}" stroke-width="1.5"/>')
+  return (f'<path d="M5.2 14.8 V6.8 a1.8 1.8 0 0 1 1.8-1.8 H15" fill="none" stroke="{c["bg"]}" stroke-width="3" stroke-linecap="round"/>'
+          f'<path d="M5.2 14.8 V6.8 a1.8 1.8 0 0 1 1.8-1.8 H15" fill="none" stroke="{c["fg"]}" stroke-width="1.3" stroke-linecap="round"/>'
+          f'<rect x="8.5" y="8.5" width="10.6" height="10.6" rx="1.8" fill="{c["bg"]}" stroke="{c["bg"]}" stroke-width="2.8"/>'
+          f'<rect x="8.5" y="8.5" width="10.6" height="10.6" rx="1.8" fill="none" stroke="{c["fg"]}" stroke-width="1.3"/>')
 
 def cursorAlias(c):
-  return (cursorStroke('M9.5 14.5 L14.5 9.5', c, 1.6, 3.2)
-          + cursorStroke('M8.8 12.6 L6.9 14.5 a3.5 3.5 0 0 0 4.9 4.9 L13.5 17.7', c, 1.6, 3.2)
-          + cursorStroke('M15.2 11.4 L17.1 9.5 a3.5 3.5 0 0 0-4.9-4.9 L10.5 6.3', c, 1.6, 3.2))
+  return (cursorStroke('M9.6 14.4 L14.4 9.6', c, 1.4, 2.8)
+          + cursorStroke('M9 12.6 L7.2 14.4 a3.2 3.2 0 0 0 4.5 4.5 L13.4 17.1', c, 1.4, 2.8)
+          + cursorStroke('M15 11.4 L16.8 9.6 a3.2 3.2 0 0 0-4.5-4.5 L10.6 6.9', c, 1.4, 2.8))
 
 def cursorZoom(c, inward):
-  sign = 'M8.2 10.6 H13 M10.6 8.2 V13' if inward else 'M8.2 10.6 H13'
-  return (cursorStroke('M15.6 15.6 L20.6 20.6', c, 2.0, 4.0)
-          + f'<circle cx="10.6" cy="10.6" r="5.8" fill="none" stroke="{c["bg"]}" stroke-width="3.4"/>'
-          + f'<circle cx="10.6" cy="10.6" r="5.8" fill="none" stroke="{c["fg"]}" stroke-width="1.6"/>'
-          + f'<path d="{sign}" fill="none" stroke="{c["fg"]}" stroke-width="1.6" stroke-linecap="round"/>')
+  sign = 'M8.4 10.6 H12.8 M10.6 8.4 V12.8' if inward else 'M8.4 10.6 H12.8'
+  return (cursorStroke('M15.4 15.4 L20.4 20.4', c, 1.8, 3.6)
+          + f'<circle cx="10.6" cy="10.6" r="5.5" fill="none" stroke="{c["bg"]}" stroke-width="3.2"/>'
+          + f'<circle cx="10.6" cy="10.6" r="5.5" fill="none" stroke="{c["fg"]}" stroke-width="1.4"/>'
+          + f'<path d="{sign}" fill="none" stroke="{c["fg"]}" stroke-width="1.4" stroke-linecap="round"/>')
 
 def cursorResize(c, angle):
-  body = cursorStroke('M12 2.4 V21.6', c, 1.6, 3.4)
-  for tip in ('M12 1.6 L8.7 5.9 H15.3 Z', 'M12 22.4 L8.7 18.1 H15.3 Z'):
+  body = cursorStroke('M12 2.8 V21.2', c, 1.4, 2.8)
+  for tip in ('M12 2 L9 5.6 H15 Z', 'M12 22 L9 18.4 H15 Z'):
     body += (f'<path d="{tip}" fill="{c["fg"]}" stroke="{c["bg"]}" '
-             'stroke-width="1.1" stroke-linejoin="round"/>')
+             'stroke-width="1" stroke-linejoin="round"/>')
   return f'<g transform="rotate({angle} 12 12)">{body}</g>' if angle else body
 
 def cursorSvg(body):
