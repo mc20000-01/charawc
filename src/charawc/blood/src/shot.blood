@@ -1,0 +1,128 @@
+/// Pure screenshot naming and crop geometry. No I/O or allocation here.
+namespace chara_blood
+
+/// Format "charawc-YYYYMMDD-HHMMSS.png" into out. Returns 26, or -1.
+@export("blood_shot_name")
+pub fn shot_name(year: i32, month: i32, day: i32, hour: i32, minute: i32,
+                 second: i32, mut out: [u8]) -> i64 {
+    if out.len() < 26u64 { return -1 }
+    if year < 1970 || year > 9999 || month < 1 || month > 12 ||
+       day < 1 || day > 31 || hour < 0 || hour > 23 ||
+       minute < 0 || minute > 59 || second < 0 || second > 59 { return -1 }
+    let prefix = b"charawc-"
+    for i in 0..7u64 { out[i] = prefix[i] }
+    out[7] = 48u8 + ((year / 1000) % 10).to_u8()
+    out[8] = 48u8 + ((year / 100) % 10).to_u8()
+    out[9] = 48u8 + ((year / 10) % 10).to_u8()
+    out[10] = 48u8 + (year % 10).to_u8()
+    out[11] = 48u8 + (month / 10).to_u8()
+    out[12] = 48u8 + (month % 10).to_u8()
+    out[13] = 48u8 + (day / 10).to_u8()
+    out[14] = 48u8 + (day % 10).to_u8()
+    out[15] = 45u8
+    out[16] = 48u8 + (hour / 10).to_u8()
+    out[17] = 48u8 + (hour % 10).to_u8()
+    out[18] = 48u8 + (minute / 10).to_u8()
+    out[19] = 48u8 + (minute % 10).to_u8()
+    out[20] = 48u8 + (second / 10).to_u8()
+    out[21] = 48u8 + (second % 10).to_u8()
+    let suffix = b".png"
+    for i in 0..4u64 { out[22u64 + i] = suffix[i] }
+    26
+}
+
+/// Turn two drag corners into a positive crop inside src_w x src_h.
+/// Writes x, y, width, height into out. Returns false for an empty crop.
+@export("blood_shot_crop")
+pub fn shot_crop(src_w: u32, src_h: u32, x1: i32, y1: i32, x2: i32, y2: i32,
+                 mut out: [i32]) -> bool {
+    if out.len() < 4u64 || src_w == 0u32 || src_h == 0u32 { return false }
+    let w = src_w.to_i64()
+    let h = src_h.to_i64()
+    let ax0 = x1.to_i64()
+    let bx0 = x2.to_i64()
+    let ay0 = y1.to_i64()
+    let by0 = y2.to_i64()
+    let ax = if ax0 < bx0 { ax0 } else { bx0 }
+    let bx = if ax0 > bx0 { ax0 } else { bx0 }
+    let ay = if ay0 < by0 { ay0 } else { by0 }
+    let by = if ay0 > by0 { ay0 } else { by0 }
+    if ax < 0 { ax = 0 }
+    if ay < 0 { ay = 0 }
+    if bx > w { bx = w }
+    if by > h { by = h }
+    if bx <= ax || by <= ay { return false }
+    out[0] = ax.to_i32()
+    out[1] = ay.to_i32()
+    out[2] = (bx - ax).to_i32()
+    out[3] = (by - ay).to_i32()
+    true
+}
+
+test "screenshot names are fixed width and reject invalid dates" (seed: u64) {
+    let out: [u8; 32] = [0u8; 32]
+    let n = shot_name(2026, 12, 28, 16, 5, 9, mut out)
+    assert n == 26
+    assert out[0] == 99u8 && out[6] == 99u8 && out[15] == 45u8
+    assert out[7] == 50u8 && out[8] == 48u8 && out[9] == 50u8 && out[10] == 54u8
+    assert out[11] == 49u8 && out[12] == 50u8
+    assert out[13] == 50u8 && out[14] == 56u8
+    assert out[15] == 45u8
+    assert out[16] == 49u8 && out[17] == 54u8
+    assert out[18] == 48u8 && out[19] == 53u8
+    assert out[20] == 48u8 && out[21] == 57u8
+    assert out[22] == 46u8 && out[25] == 103u8
+    let tiny: [u8; 25] = [0u8; 25]
+    assert shot_name(2026, 12, 28, 16, 5, 9, mut tiny) == -1
+    assert shot_name(2026, 0, 28, 16, 5, 9, mut out) == -1
+    assert shot_name(2026, 13, 28, 16, 5, 9, mut out) == -1
+    assert shot_name(2026, 12, 0, 16, 5, 9, mut out) == -1
+    assert shot_name(2026, 12, 28, 24, 5, 9, mut out) == -1
+    assert shot_name(2026, 12, 28, 16, 60, 9, mut out) == -1
+    assert shot_name(2026, 12, 28, 16, 5, 60, mut out) == -1
+}
+
+test "crop corners stay positive, in bounds, and clamped" (seed: u64) {
+    let state = seed + 17
+    for round in 0..80 {
+        let (s1, wv) = (state, state >> 33)
+        state = s1.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let (s2, hv) = (state, state >> 33)
+        state = s2.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let (s3, x1v) = (state, state >> 33)
+        state = s3.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let (s4, y1v) = (state, state >> 33)
+        state = s4.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let (s5, x2v) = (state, state >> 33)
+        state = s5.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let (s6, y2v) = (state, state >> 33)
+        state = s6.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let sw = 1u32 + (wv % 4000u64).to_u32()
+        let sh = 1u32 + (hv % 4000u64).to_u32()
+        let x1 = ((x1v % 12000u64).to_i64() - 6000).to_i32()
+        let y1 = ((y1v % 12000u64).to_i64() - 6000).to_i32()
+        let x2 = ((x2v % 12000u64).to_i64() - 6000).to_i32()
+        let y2 = ((y2v % 12000u64).to_i64() - 6000).to_i32()
+        let out: [i32; 4] = [0; 4]
+        let ok = shot_crop(sw, sh, x1, y1, x2, y2, mut out)
+        if ok {
+            assert out[0] >= 0 && out[1] >= 0
+            assert out[2] > 0 && out[3] > 0
+            assert out[0].to_i64() + out[2].to_i64() <= sw.to_i64()
+            assert out[1].to_i64() + out[3].to_i64() <= sh.to_i64()
+        } else {
+            let ax = std.num.max(0, std.num.min(x1, x2))
+            let bx = std.num.min(sw.to_i32(), std.num.max(x1, x2))
+            let ay = std.num.max(0, std.num.min(y1, y2))
+            let by = std.num.min(sh.to_i32(), std.num.max(y1, y2))
+            assert bx <= ax || by <= ay
+        }
+    }
+    let out: [i32; 4] = [0; 4]
+    assert shot_crop(100, 80, 20, 10, 70, 60, mut out)
+    assert out[0] == 20 && out[1] == 10 && out[2] == 50 && out[3] == 50
+    assert !shot_crop(100, 80, 10, 10, 10, 40, mut out)
+    assert shot_crop(100, 80, 70, 60, 20, 10, mut out)
+    assert out[0] == 20 && out[1] == 10 && out[2] == 50 && out[3] == 50
+    assert !shot_crop(0, 80, 0, 0, 10, 10, mut out)
+}

@@ -1,0 +1,160 @@
+/// Pure buffer and argv handling for session snapshots and IPC.
+/// All bounds are enforced by slice indexing; no allocation or I/O here.
+namespace chara_blood
+
+const OK_TAG: [u8; 2] = b"ok"
+const ERROR_TAG: [u8; 5] = b"error"
+const HEX_DIGITS: [u8; 16] = b"0123456789abcdef"
+
+priv fn hex_value(ch: u8) -> i32 {
+    if ch >= 48u8 && ch <= 57u8 { return (ch - 48u8).to_i32() }
+    if ch >= 65u8 && ch <= 70u8 { return (ch - 55u8).to_i32() }
+    if ch >= 97u8 && ch <= 102u8 { return (ch - 87u8).to_i32() }
+    -1
+}
+
+@export("blood_buf_hex_decode")
+pub fn hex_decode(token: [u8], mut out: [u8]) -> bool {
+    if out.len() < 1u64 { return false }
+    if token.len() == 1u64 && token[0] == 45u8 {
+        out[0] = 0u8
+        return true
+    }
+    if token.len() % 2u64 != 0u64 { return false }
+    let half = token.len() / 2u64
+    if half >= out.len() { return false }
+    for i in 0..half {
+        let hi = hex_value(token[i * 2u64])
+        let lo = hex_value(token[i * 2u64 + 1u64])
+        if hi < 0 || lo < 0 { return false }
+        out[i] = (hi * 16 + lo).to_u8()
+    }
+    out[half] = 0u8
+    true
+}
+
+@export("blood_buf_hex_encode")
+pub fn hex_encode(text: [u8], mut out: [u8]) -> i64 {
+    let needed = text.len() * 2u64
+    if needed > out.len() { return -1 }
+    for i in 0..text.len() {
+        let v = text[i].to_u64()
+        out[i * 2u64] = HEX_DIGITS[v / 16u64]
+        out[i * 2u64 + 1u64] = HEX_DIGITS[v % 16u64]
+    }
+    needed.to_i64()
+}
+
+@export("blood_buf_cmdline_split")
+pub fn cmdline_split(buffer: [u8], mut offsets: [u32], mut lengths: [u32],
+                     max_args: u32) -> i32 {
+    let total: u32 = 0
+    for i in 0..buffer.len() {
+        if buffer[i] == 0u8 { total += 1u32 }
+    }
+    if total == 0u32 || total > max_args ||
+       offsets.len() < total.to_u64() || lengths.len() < total.to_u64() {
+        return -1
+    }
+    let at: u64 = 0
+    for i in 0..total.to_u64() {
+        let start = at
+        while at < buffer.len() && buffer[at] != 0u8 { at += 1u64 }
+        if at == start || at >= buffer.len() { return -1 }
+        let length = at - start
+        offsets[i] = start.to_u32()
+        lengths[i] = length.to_u32()
+        at += 1u64
+    }
+    total.to_i32()
+}
+
+/// Match one NUL-terminated field at `at_in` against `arg`.
+/// Returns the offset after the terminator, or -1 on mismatch/truncation.
+@export("blood_buf_cmdline_match_arg")
+pub fn cmdline_match_arg(buffer: [u8], at_in: u32, arg: [u8]) -> i64 {
+    let at = at_in.to_u64()
+    if at >= buffer.len() { return -1 }
+    let start = at
+    while at < buffer.len() && buffer[at] != 0u8 { at += 1u64 }
+    if at >= buffer.len() { return -1 }
+    if at - start != arg.len() { return -1 }
+    for i in 0..arg.len() {
+        if buffer[start + i] != arg[i] { return -1 }
+    }
+    (at + 1u64).to_i64()
+}
+
+@export("blood_ipc_split")
+pub fn ipc_split(mut line: [u8], mut offsets: [u32], max_tokens: u32) -> i32 {
+    let limit = std.num.min(max_tokens.to_u64(), offsets.len())
+    let argc: u32 = 0
+    let pos: u64 = 0
+    while pos < line.len() && argc.to_u64() < limit {
+        while pos < line.len() && (line[pos] == 32u8 || line[pos] == 9u8) {
+            pos += 1u64
+        }
+        if pos >= line.len() { break }
+        offsets[argc.to_u64()] = pos.to_u32()
+        while pos < line.len() && line[pos] != 32u8 && line[pos] != 9u8 {
+            pos += 1u64
+        }
+        if pos < line.len() {
+            line[pos] = 0u8
+            pos += 1u64
+        }
+        argc += 1u32
+    }
+    argc.to_i32()
+}
+
+@export("blood_ipc_append_reply")
+pub fn ipc_append_reply(mut out: [u8], used_in: u64, sent_in: u64, ok: bool,
+                        msg: [u8]) -> i64 {
+    if sent_in > used_in || used_in > out.len() { return -1 }
+    let w = used_in
+    if sent_in != 0u64 {
+        let remain = used_in - sent_in
+        for i in 0..remain { out[i] = out[sent_in + i] }
+        w = remain
+    }
+    let tag_len: u64 = if ok { 2u64 } else { 5u64 }
+    let space: u64 = if msg.len() > 0u64 { 1u64 } else { 0u64 }
+    let needed = tag_len + space + msg.len() + 1u64
+    if w + needed > out.len() { return -1 }
+    if ok {
+        for i in 0..2u64 {
+            out[w] = OK_TAG[i]
+            w += 1u64
+        }
+    } else {
+        for i in 0..5u64 {
+            out[w] = ERROR_TAG[i]
+            w += 1u64
+        }
+    }
+    if msg.len() > 0u64 {
+        out[w] = 32u8
+        w += 1u64
+        for i in 0..msg.len() {
+            out[w] = msg[i]
+            w += 1u64
+        }
+    }
+    out[w] = 10u8
+    w += 1u64
+    w.to_i64()
+}
+
+@export("blood_ipc_printable")
+pub fn ipc_printable(text: [u8], mut out: [u8]) -> u64 {
+    if out.len() < 1u64 { return 0u64 }
+    let i: u64 = 0
+    while i < text.len() && text[i] != 0u8 && i + 1u64 < out.len() {
+        let ch = text[i]
+        out[i] = if ch < 32u8 || ch == 127u8 { 32u8 } else { ch }
+        i += 1u64
+    }
+    out[i] = 0u8
+    i
+}

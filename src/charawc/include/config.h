@@ -136,6 +136,8 @@ void chara_config_start(struct config *);
 /* A restart leaves startup services running; do not start them twice. */
 void chara_config_skip_start(struct config *);
 char *chara_config_path(const char *filename);
+/* The configuration file the running compositor loaded. */
+const char *chara_config_current_path(void);
 
 /* overview.c: transient, output-only window selection. */
 bool chara_overview_active(void);

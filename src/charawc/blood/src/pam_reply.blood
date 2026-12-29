@@ -1,0 +1,45 @@
+/// Pure PAM conversation reply policy, ported from src/charawc/src/login_pam.c.
+/// It never touches pam_* symbols, heap allocations, or credentials: it decides
+/// which credential field each message gets, and trims the last error text.
+/// All PAM-owned memory remains owned and freed by the C shim.
+namespace chara_blood
+
+const PAM_MAX_NUM_MSG: u64 = 32
+const ACT_NONE: i32 = 0
+const ACT_PASSWORD: i32 = 1
+const ACT_USER: i32 = 2
+const STYLE_ECHO_OFF: i32 = 1
+const STYLE_ECHO_ON: i32 = 2
+const STYLE_ERROR_MSG: i32 = 3
+const STYLE_TEXT_INFO: i32 = 4
+
+/// Returns 0 = ok, 1 = unknown style (refuse), 2 = invalid count/buffers.
+@export("blood_pam_plan")
+pub fn pam_plan(styles: [i32], mut plan: [i32],
+                raw_error: [u8], has_error: bool, mut error: [u8]) -> i32 {
+    if styles.len() < 1 || styles.len() > PAM_MAX_NUM_MSG ||
+       plan.len() < styles.len() || error.len() < 1 { return 2 }
+    for i in 0..styles.len() {
+        match styles[i] {
+            STYLE_ECHO_OFF => plan[i] = ACT_PASSWORD,
+            STYLE_ECHO_ON => plan[i] = ACT_USER,
+            STYLE_ERROR_MSG | STYLE_TEXT_INFO => plan[i] = ACT_NONE,
+            _ => return 1,
+        }
+    }
+    if has_error {
+        let cap = error.len() - 1
+        let n = raw_error.len()
+        for i in 0..raw_error.len() {
+            let c = raw_error[i]
+            if c == 0u8 || c == 10u8 || c == 13u8 {
+                n = i
+                break
+            }
+        }
+        if n > cap { n = cap }
+        for i in 0..n { error[i] = raw_error[i] }
+        error[n] = 0u8
+    }
+    0
+}

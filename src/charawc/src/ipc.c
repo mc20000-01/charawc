@@ -1,6 +1,7 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +12,10 @@
 
 #include "config.h"
 #include "login.h"
+#include "menu.h"
+#include "shot.h"
+#include "cfgeditor.h"
+#include "chara_blood.h"
 
 /* Command table, in enum cmd order. */
 const struct command commands[cmd_last] = {
@@ -65,6 +70,10 @@ const struct command commands[cmd_last] = {
 	[cmd_tile_master_count] = { "tile_master_count", cmd_tile_master_count, 1, false, "<change>" },
 	[cmd_tile_master_ratio] = { "tile_master_ratio", cmd_tile_master_ratio, 1, false, "<percent>" },
 	[cmd_overview]         = { "overview", cmd_overview, 0, false, "" },
+	[cmd_scrshot]          = { "scrshot", cmd_scrshot, 0, false, "" },
+	[cmd_scrshot_region]   = { "scrshot_region", cmd_scrshot_region, 0, false, "" },
+	[cmd_menu]             = { "menu", cmd_menu, 0, false, "" },
+	[cmd_cfg]              = { "config", cmd_cfg, 0, false, "" },
 	[cmd_zoom]             = { "zoom", cmd_zoom, 1, false, "<percent>" },
 	[cmd_get_tiling]       = { "get_tiling", cmd_get_tiling, 0, false, "" },
 	[cmd_get_geometry]     = { "get_geometry", cmd_get_geometry, 0, true, "<window>" },
@@ -182,6 +191,17 @@ place(struct client *c, struct swc_rectangle g)
 	return ok("");
 }
 
+static void
+check_blood(const char *fn)
+{
+	int32_t code = blood_last_trap_code();
+	if (code != 0) {
+		fprintf(stderr, "chara_blood: trap %d in %s: %s\n",
+		        code, fn, blood_last_trap_msg());
+		abort();
+	}
+}
+
 /*
  * A title or app_id as it may appear in a reply. They are the client's to
  * choose, and a reply is one line of tab-separated fields: a newline in a
@@ -191,15 +211,11 @@ place(struct client *c, struct swc_rectangle g)
 static const char *
 printable(const char *text, const char *missing, char *out, size_t size)
 {
-	size_t i = 0;
-
 	if (!text)
 		return missing;
-	for (; text[i] && i + 1 < size; ++i) {
-		unsigned char ch = (unsigned char)text[i];
-		out[i] = ch < 0x20 || ch == 0x7f ? ' ' : (char)ch;
-	}
-	out[i] = '\0';
+	blood_ipc_printable((const uint8_t *)text, strlen(text),
+	                    (uint8_t *)out, size);
+	check_blood("printable");
 	return out;
 }
 
@@ -270,6 +286,12 @@ chara_ipc_dispatch(const struct command *cmd, int argc, char **argv)
 	struct screen *target = c ? c->scr : chara_active_screen();
 	if (cmd->command != cmd_overview && cmd->command < cmd_get_geometry &&
 	    chara_overview_on_screen(target)) chara_overview_cancel();
+	if (cmd->command != cmd_menu && cmd->command < cmd_get_geometry &&
+	    chara_menu_active()) chara_menu_cancel();
+	if (cmd->command != cmd_scrshot_region && cmd->command < cmd_get_geometry &&
+	    chara_shot_region_active()) chara_shot_finish();
+	if (cmd->command != cmd_cfg && cmd->command < cmd_get_geometry &&
+	    chara_cfg_active()) chara_cfg_cancel();
 
 	struct swc_rectangle g;
 	char label[CHARA_NAME_MAX + 16];
@@ -445,6 +467,24 @@ chara_ipc_dispatch(const struct command *cmd, int argc, char **argv)
 		return ok("");
 	case cmd_overview:
 		return chara_overview_toggle() ? ok("") : fail("overview unavailable or no matching windows");
+	case cmd_scrshot: {
+		char path[PATH_MAX];
+		if (!chara_shot_full(path, sizeof(path)))
+			return fail("screenshot failed");
+		return ok("%s", path);
+	}
+	case cmd_scrshot_region:
+		if (!chara_shot_region_begin())
+			return fail("region screenshot unavailable");
+		return ok("click two corners; Esc cancels");
+	case cmd_menu:
+		if (!chara_menu_begin())
+			return fail("menu unavailable");
+		return ok("");
+	case cmd_cfg:
+		if (!chara_cfg_begin())
+			return fail("config editor unavailable");
+		return ok("");
 	case cmd_zoom:
 		/*
 		 * swc clamps to a tenth and ten times over; refusing outside that
@@ -605,12 +645,19 @@ connection_close(struct connection *conn)
 static int
 split(char *line, char **argv, int max)
 {
-	int argc = 0;
-	char *save = NULL;
-
-	for (char *token = strtok_r(line, " \t", &save); token && argc < max;
-	     token = strtok_r(NULL, " \t", &save))
-		argv[argc++] = token;
+	uint32_t offsets[16];
+	int limit = max;
+	if (limit > 16)
+		limit = 16;
+	if (limit <= 0)
+		return 0;
+	int32_t argc = blood_ipc_split((uint8_t *)line, strlen(line),
+	                               offsets, 16, (uint32_t)limit);
+	check_blood("split");
+	if (argc <= 0)
+		return 0;
+	for (int i = 0; i < argc; ++i)
+		argv[i] = line + offsets[i];
 	return argc;
 }
 
@@ -618,16 +665,21 @@ static bool
 queue_reply(struct connection *conn, status result)
 {
 	/* Reclaim bytes sent before appending; never grow per-client storage. */
-	if (conn->output_sent) {
-		conn->output_used -= conn->output_sent;
-		memmove(conn->output, conn->output + conn->output_sent, conn->output_used);
+	size_t sent = conn->output_sent;
+	size_t msg_len = strnlen(result.msg, sizeof(result.msg));
+	int64_t used = blood_ipc_append_reply(
+	    (uint8_t *)conn->output, sizeof(conn->output),
+	    (uint64_t)conn->output_used, (uint64_t)conn->output_sent,
+	    result.ok, (const uint8_t *)result.msg, msg_len);
+
+	check_blood("queue_reply");
+	if (sent) {
+		conn->output_used -= sent;
 		conn->output_sent = 0;
 	}
-	size_t room = sizeof(conn->output) - conn->output_used;
-	int n = snprintf(conn->output + conn->output_used, room, "%s%s%s\n",
-	    result.ok ? "ok" : "error", result.msg[0] ? " " : "", result.msg);
-	if (n < 0 || (size_t)n >= room) return false;
-	conn->output_used += (size_t)n;
+	if (used < 0)
+		return false;
+	conn->output_used = (size_t)used;
 	return true;
 }
 

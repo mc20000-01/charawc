@@ -1,0 +1,806 @@
+/// Pure tiling geometry, ported from src/charawc/src/tiling_layout.c.
+/// No globals, no compositor calls; only checked arithmetic and libm rounding.
+namespace chara_blood
+
+const MASTER: i32 = 0
+const COLUMNS: i32 = 1
+const ROWS: i32 = 2
+const GRID: i32 = 3
+const MONOCLE: i32 = 4
+const SCROLLING: i32 = 5
+const LAYOUT_LAST: i32 = 6
+
+const SIDE_LEFT: i32 = 0
+const SIDE_RIGHT: i32 = 1
+const SIDE_TOP: i32 = 2
+const SIDE_BOTTOM: i32 = 3
+
+const DIR_LEFT: i32 = 0
+const DIR_RIGHT: i32 = 1
+const DIR_UP: i32 = 2
+const DIR_DOWN: i32 = 3
+
+const EDGE_TOP: u32 = 1
+const EDGE_BOTTOM: u32 = 2
+const EDGE_LEFT: u32 = 4
+const EDGE_RIGHT: u32 = 8
+
+const MAX_WINDOWS: u64 = 256
+const I32_MAX: i64 = 2147483647
+
+@repr(C) @derive(Copy)
+pub struct Rect {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+@repr(C) @derive(Copy)
+pub struct TileItem {
+    main: f64,
+    cross: f64,
+    min_width: u32,
+    min_height: u32,
+    rect: Rect,
+}
+
+@repr(C) @derive(Copy)
+pub struct TileWs {
+    layout: i32,
+    master_side: i32,
+    master_ratio: f64,
+    master_count: u32,
+    column_ratio: f64,
+    scroll: i32,
+    scroll_return: i32,
+}
+
+/// std.f64.round uses ties-away-from-zero, matching C llround on finite inputs.
+priv fn round_i64(x: f64) -> i64 { std.f64.round(x).to_i64() }
+
+// ------------------------------------------------------------- names
+
+@export("blood_tile_layout_name")
+pub fn layout_name(layout: i32) -> std.ffi.CStr {
+    match layout {
+        0 => c"master",
+        1 => c"columns",
+        2 => c"rows",
+        3 => c"grid",
+        4 => c"monocle",
+        5 => c"scrolling",
+        _ => c"?",
+    }
+}
+
+@export("blood_tile_layout_parse")
+pub fn layout_parse(name: std.ffi.CStr, mut out: [i32]) -> bool {
+    if out.len() < 1 { return false }
+    let s = name.to_str() ?? ""
+    if s == "niri" { out[0] = SCROLLING; return true }
+    let names: [str; 6] = ["master", "columns", "rows", "grid", "monocle", "scrolling"]
+    for i in 0..6 {
+        if s == names[i] { out[0] = layout_from_i32(i.to_i32()); return true }
+    }
+    false
+}
+
+@export("blood_tile_side_name")
+pub fn side_name(side: i32) -> std.ffi.CStr {
+    match side {
+        0 => c"left",
+        1 => c"right",
+        2 => c"top",
+        3 => c"bottom",
+        _ => c"?",
+    }
+}
+
+@export("blood_tile_side_parse")
+pub fn side_parse(name: std.ffi.CStr, mut out: [i32]) -> bool {
+    if out.len() < 1 { return false }
+    let s = name.to_str() ?? ""
+    let names: [str; 4] = ["left", "right", "top", "bottom"]
+    for i in 0..4 {
+        if s == names[i] { out[0] = i.to_i32(); return true }
+    }
+    false
+}
+
+@export("blood_tile_dir_name")
+pub fn dir_name(dir: i32) -> std.ffi.CStr {
+    match dir {
+        0 => c"left",
+        1 => c"right",
+        2 => c"up",
+        3 => c"down",
+        _ => c"?",
+    }
+}
+
+priv fn layout_from_i32(v: i32) -> i32 { v }
+
+@export("blood_tile_ws_init")
+pub fn ws_init(mut ws: [TileWs]) {
+    if ws.len() < 1 { return }
+    ws[0] = TileWs {
+        layout: MASTER,
+        master_side: SIDE_LEFT,
+        master_ratio: 0.5,
+        master_count: 1,
+        column_ratio: 0.5,
+        scroll: 0,
+        scroll_return: MASTER,
+    }
+}
+
+@export("blood_tile_ws_scroll_return")
+pub fn ws_scroll_return(mut ws: [TileWs], layout: i32) {
+    if ws.len() < 1 { return }
+    let l = if layout == SCROLLING || layout >= LAYOUT_LAST || layout < 0 { MASTER } else { layout }
+    ws[0].scroll_return = l
+}
+
+@export("blood_tile_item_init")
+pub fn item_init(mut items: [TileItem]) {
+    if items.len() < 1 { return }
+    items[0] = TileItem { main: 1.0, cross: 1.0, min_width: 0, min_height: 0,
+                          rect: Rect { x: 0, y: 0, width: 0, height: 0 } }
+}
+
+// ------------------------------------------------------- directions
+
+priv fn dir_horizontal(dir: i32) -> bool { dir == DIR_LEFT || dir == DIR_RIGHT }
+priv fn dir_forward(dir: i32) -> bool { dir == DIR_RIGHT || dir == DIR_DOWN }
+priv fn side_horizontal(side: i32) -> bool { side == SIDE_LEFT || side == SIDE_RIGHT }
+priv fn side_first(side: i32) -> bool { side == SIDE_LEFT || side == SIDE_TOP }
+
+// --------------------------------------------------------- rectangles
+
+priv fn shrink(r: Rect, by: i32) -> Rect {
+    if by <= 0 { return r }
+    let width = r.width.to_i32() - 2 * by
+    let height = r.height.to_i32() - 2 * by
+    let out = r
+    out.x += by
+    out.y += by
+    out.width = if width > 1 { width.to_u32() } else { 1 }
+    out.height = if height > 1 { height.to_u32() } else { 1 }
+    out
+}
+
+priv fn span_overlap(a: i32, alen: u32, b: i32, blen: u32) -> i64 {
+    let low = std.num.max(a.to_i64(), b.to_i64())
+    let high = std.num.min(a.to_i64() + alen.to_i64(), b.to_i64() + blen.to_i64())
+    if high > low { high - low } else { 0 }
+}
+
+@export("blood_tile_edges")
+pub fn edges(cell: Rect, area: Rect) -> u32 {
+    let e: u32 = 0
+    if cell.x > area.x { e |= EDGE_LEFT }
+    if cell.y > area.y { e |= EDGE_TOP }
+    if cell.x + cell.width.to_i32() < area.x + area.width.to_i32() { e |= EDGE_RIGHT }
+    if cell.y + cell.height.to_i32() < area.y + area.height.to_i32() { e |= EDGE_BOTTOM }
+    e
+}
+
+// ---------------------------------------------------------- splitting
+
+priv fn usable_gap(extent: i32, n: u32, gap: i32) -> i32 {
+    let g = gap
+    if g < 0 { g = 0 }
+    if n < 2 { return 0 }
+    let nn = n.to_i32()
+    if extent - (nn - 1) * g >= nn { return g }
+    let room = (extent - nn) / (nn - 1)
+    if room > 0 { room } else { 0 }
+}
+
+priv fn net_extent(extent: i32, n: u32, gap: i32) -> i32 {
+    if n == 0 { return 0 }
+    let net = extent - (n.to_i32() - 1) * usable_gap(extent, n, gap)
+    if net < n.to_i32() { n.to_i32() } else { net }
+}
+
+priv fn item_weight(item: TileItem, cross: bool) -> f64 {
+    let weight = if cross { item.cross } else { item.main }
+    if weight > 0.0 { weight } else { 0.0 }
+}
+
+/// Distributes `count` consecutive items along one axis of `box_` directly into
+/// their rects, with no scratch arrays (two short passes over the slice).
+priv fn lay_out_range(mut items: [TileItem], first: u32, count: u32,
+                      box_: Rect, horizontal: bool, gap: i32, cross: bool) {
+    if count == 0 { return }
+    let extent = if horizontal { box_.width.to_i32() } else { box_.height.to_i32() }
+    let used_gap = usable_gap(extent, count, gap)
+    let avail = net_extent(extent, count, gap)
+    let previous: i32 = 0
+    let total: f64 = 0.0
+    let running: f64 = 0.0
+    for i in 0..count.to_u64() {
+        total += item_weight(items[first + i.to_u32()], cross)
+    }
+    let denom = if total > 0.0 { total } else { count.to_f64() }
+    for i in 0..count.to_u64() {
+        running += if total > 0.0 {
+            item_weight(items[first + i.to_u32()], cross)
+        } else { 1.0 }
+        let boundary: i32 = if i + 1 == count.to_u64() {
+            avail
+        } else {
+            round_i64(avail.to_f64() * running / denom).to_i32()
+        }
+        let low = previous + 1
+        let high = avail - (count.to_i32() - 1 - i.to_i32())
+        if boundary > high { boundary = high }
+        if boundary < low { boundary = low }
+        let r = box_
+        if horizontal {
+            r.x = box_.x + previous + i.to_i32() * used_gap
+            r.width = (boundary - previous).to_u32()
+        } else {
+            r.y = box_.y + previous + i.to_i32() * used_gap
+            r.height = (boundary - previous).to_u32()
+        }
+        items[first + i.to_u32()].rect = r
+        previous = boundary
+    }
+}
+
+// -------------------------------------------------------------- grid
+
+priv fn grid_rows(n: u32) -> u32 {
+    let cols: u32 = 1
+    while cols * cols < n { cols += 1 }
+    let rows = (n + cols - 1) / cols
+    if rows != 0 { rows } else { 1 }
+}
+
+priv fn grid_row(n: u32, rows: u32, r: u32) -> (u32, u32) {
+    let base = n / rows
+    let extra = n % rows
+    let first = r * base + if r < extra { r } else { extra }
+    let count = base + if r < extra { 1 } else { 0 }
+    (first, count)
+}
+
+priv fn grid_row_of(n: u32, rows: u32, i: u32) -> u32 {
+    for r in 0..rows.to_u64() {
+        let (first, count) = grid_row(n, rows, r.to_u32())
+        if i >= first && i < first + count { return r.to_u32() }
+    }
+    0
+}
+
+// ------------------------------------------------------------ master
+
+priv fn master_group(ws: TileWs, n: u32) -> u32 {
+    let nm = if ws.master_count != 0 { ws.master_count } else { 1 }
+    if nm > n { n } else { nm }
+}
+
+/// Returns (ok, master_px, stack_px, used_gap).
+priv fn master_split(ws: TileWs, n: u32, extent: i32, gap: i32) -> (bool, i32, i32, i32) {
+    if master_group(ws, n) == n { return (false, 0, 0, 0) }
+    let used_gap = usable_gap(extent, 2, gap)
+    let avail = net_extent(extent, 2, gap)
+    let ratio = ws.master_ratio
+    if ratio <= 0.0 || ratio >= 1.0 || std.f64.is_nan(ratio) { ratio = 0.5 }
+    let master_px = round_i64(avail.to_f64() * ratio).to_i32()
+    if master_px < 1 { master_px = 1 }
+    if master_px > avail - 1 { master_px = avail - 1 }
+    let stack_px = avail - master_px
+    (true, master_px, stack_px, used_gap)
+}
+
+priv fn group_minimum(items: [TileItem], first: u32, count: u32, horizontal: bool) -> i32 {
+    let least: i32 = 1
+    for i in first.to_u64()..(first + count).to_u64() {
+        let want = if horizontal { items[i].min_width.to_i32() } else { items[i].min_height.to_i32() }
+        if want > least { least = want }
+    }
+    least
+}
+
+priv fn arrange_master(ws: TileWs, mut items: [TileItem], n: u32,
+                       area: Rect, inner: i32) {
+    let horizontal = side_horizontal(ws.master_side)
+    let first = side_first(ws.master_side)
+    let nm = master_group(ws, n)
+    let extent = if horizontal { area.width.to_i32() } else { area.height.to_i32() }
+    let (ok, master_px, stack_px, gap) = master_split(ws, n, extent, inner)
+    if !ok {
+        lay_out_range(mut items, 0, n, area, !horizontal, inner, false)
+        return
+    }
+    let master_box = area
+    let stack_box = area
+    if horizontal {
+        master_box.width = master_px.to_u32()
+        stack_box.width = stack_px.to_u32()
+        if first {
+            stack_box.x = area.x + master_px + gap
+        } else {
+            master_box.x = area.x + stack_px + gap
+        }
+    } else {
+        master_box.height = master_px.to_u32()
+        stack_box.height = stack_px.to_u32()
+        if first {
+            stack_box.y = area.y + master_px + gap
+        } else {
+            master_box.y = area.y + stack_px + gap
+        }
+    }
+    lay_out_range(mut items, 0, nm, master_box, !horizontal, inner, false)
+    lay_out_range(mut items, nm, n - nm, stack_box, !horizontal, inner, false)
+}
+
+// ---------------------------------------------------------- scrolling
+
+priv fn scrolling_width(ws: TileWs, item: TileItem, viewport: i32) -> i32 {
+    let ratio = ws.column_ratio
+    if !(ratio > 0.0) { ratio = 0.5 }
+    if ratio > 1.0 { ratio = 1.0 }
+    let main = if item.main > 0.0 { item.main } else { 1.0 }
+    let want = viewport.to_f64() * ratio * main
+    if want > I32_MAX.to_f64() { want = I32_MAX.to_f64() }
+    let width = round_i64(want).to_i32()
+    if width < 1 { width = 1 }
+    if item.min_width > width.to_u32() {
+        width = if item.min_width.to_i64() > I32_MAX {
+            I32_MAX.to_i32()
+        } else {
+            item.min_width.to_i32()
+        }
+    }
+    width
+}
+
+priv fn scrolling_content(ws: TileWs, items: [TileItem], n: u32, viewport: i32,
+                          gap: i32, mut widths: [i32; 256]) -> i64 {
+    let g = gap
+    if g < 0 { g = 0 }
+    let total: i64 = 0
+    for i in 0..n.to_u64() {
+        widths[i] = scrolling_width(ws, items[i], viewport)
+        total += widths[i].to_i64()
+        if i + 1 < n.to_u64() { total += g.to_i64() }
+    }
+    total
+}
+
+priv fn scrolling_max_offset(ws: TileWs, items: [TileItem], n: u32, area: Rect,
+                             inner: i32, outer: i32) -> i32 {
+    let inner_area = shrink(area, outer)
+    let widths: [i32; 256] = [0; 256]
+    let content = scrolling_content(ws, items, n, inner_area.width.to_i32(), inner, mut widths)
+    let room = content - inner_area.width.to_i64()
+    if room <= 0 { 0 } else if room > I32_MAX { I32_MAX.to_i32() } else { room.to_i32() }
+}
+
+priv fn arrange_scrolling(ws: TileWs, mut items: [TileItem], n: u32,
+                          inner_area: Rect, inner: i32) {
+    let widths: [i32; 256] = [0; 256]
+    let viewport = inner_area.width.to_i32()
+    let content = scrolling_content(ws, items, n, viewport, inner, mut widths)
+    let max = content - inner_area.width.to_i64()
+    if max < 0 { max = 0 }
+    let offset = ws.scroll.to_i64()
+    if offset < 0 { offset = 0 }
+    if offset > max { offset = max }
+    let x = inner_area.x.to_i64() - offset
+    let g = inner
+    if g < 0 { g = 0 }
+    for i in 0..n.to_u64() {
+        items[i].rect = Rect {
+            x: x.to_i32(), y: inner_area.y,
+            width: widths[i].to_u32(), height: inner_area.height,
+        }
+        x += widths[i].to_i64() + g.to_i64()
+    }
+}
+
+@export("blood_tile_scroll")
+pub fn scroll(mut ws: [TileWs], items: [TileItem], n: u32, area: Rect,
+              inner: i32, outer: i32, delta: i32) {
+    if ws.len() < 1 || ws[0].layout != SCROLLING || n == 0 ||
+       n > MAX_WINDOWS.to_u32() || delta == 0 { return }
+    let w = ws[0]
+    let want = w.scroll.to_i64() + delta.to_i64()
+    let max = scrolling_max_offset(w, items, n, area, inner, outer)
+    if want < 0 { want = 0 }
+    if want > max.to_i64() { want = max.to_i64() }
+    ws[0].scroll = want.to_i32()
+}
+
+@export("blood_tile_scroll_reveal")
+pub fn scroll_reveal(mut ws: [TileWs], items: [TileItem], n: u32, area: Rect,
+                     inner: i32, outer: i32, i: u32) {
+    if ws.len() < 1 || ws[0].layout != SCROLLING || n == 0 || i >= n ||
+       n > MAX_WINDOWS.to_u32() { return }
+    let w = ws[0]
+    let inner_area = shrink(area, outer)
+    let viewport = inner_area.width.to_i32()
+    if viewport <= 0 { return }
+    let g = inner
+    if g < 0 { g = 0 }
+    let widths: [i32; 256] = [0; 256]
+    let content = scrolling_content(w, items, n, viewport, g, mut widths)
+    let left: i64 = 0
+    for j in 0..i.to_u64() {
+        left += widths[j].to_i64() + g.to_i64()
+    }
+    let right = left + widths[i].to_i64()
+    let max = content - viewport.to_i64()
+    if max < 0 { max = 0 }
+    let offset = if widths[i].to_i64() <= viewport.to_i64() {
+        left - ((viewport.to_i64() - widths[i].to_i64()) / 2)
+    } else {
+        left
+    }
+    if left < w.scroll.to_i64() && right > w.scroll.to_i64() + viewport.to_i64() {
+        offset = w.scroll.to_i64()
+    }
+    if offset < 0 { offset = 0 }
+    if offset > max { offset = max }
+    ws[0].scroll = offset.to_i32()
+}
+
+@export("blood_tile_scroll_snap")
+pub fn scroll_snap(mut ws: [TileWs], items: [TileItem], n: u32, area: Rect,
+                   inner: i32, outer: i32) -> bool {
+    if ws.len() < 1 || ws[0].layout != SCROLLING || n == 0 ||
+       n > MAX_WINDOWS.to_u32() { return false }
+    let w = ws[0]
+    let inner_area = shrink(area, outer)
+    let viewport = inner_area.width.to_i32()
+    if viewport <= 0 { return false }
+    let g = inner
+    if g < 0 { g = 0 }
+    let widths: [i32; 256] = [0; 256]
+    scrolling_content(w, items, n, viewport, g, mut widths)
+    let centre = w.scroll.to_i64() + viewport.to_i64() / 2
+    let left: i64 = 0
+    let best_distance: i64 = 0
+    let best: i64 = -1
+    for i in 0..n.to_u64() {
+        let distance = left + widths[i].to_i64() / 2 - centre
+        if distance < 0 { distance = -distance }
+        if best < 0 || distance < best_distance {
+            best = i.to_i64()
+            best_distance = distance
+        }
+        left += widths[i].to_i64() + g.to_i64()
+    }
+    if best < 0 { return false }
+    let before = w.scroll
+    scroll_reveal(mut ws, items, n, area, inner, outer, best.to_u32())
+    ws[0].scroll != before
+}
+
+// ----------------------------------------------------------- arrange
+
+@export("blood_tile_arrange")
+pub fn arrange(ws: [TileWs], mut items: [TileItem], n: u32,
+               area: Rect, inner: i32, outer: i32) {
+    if n == 0 || ws.len() < 1 { return }
+    let nn = if n > MAX_WINDOWS.to_u32() { MAX_WINDOWS.to_u32() } else { n }
+    let w = ws[0]
+    // Clamp slice lengths so the compiler never sees an out-of-bounds index.
+    let count = if nn.to_u64() > items.len() { items.len().to_u32() } else { nn }
+    let inner_area = shrink(area, outer)
+    match w.layout {
+        MONOCLE => {
+            for i in 0..count.to_u64() { items[i].rect = inner_area }
+        },
+        COLUMNS => lay_out_range(mut items, 0, count, inner_area, true, inner, false),
+        ROWS => lay_out_range(mut items, 0, count, inner_area, false, inner, false),
+        GRID => {
+            let rows = grid_rows(count)
+            let extent = inner_area.height.to_i32()
+            let used_gap = usable_gap(extent, rows, inner)
+            let avail = net_extent(extent, rows, inner)
+            let previous: i32 = 0
+            let running: f64 = 0.0
+            let total: f64 = 0.0
+            for r in 0..rows.to_u64() {
+                let (first, c) = grid_row(count, rows, r.to_u32())
+                let weight = if c != 0 { items[first].cross } else { 1.0 }
+                if weight > 0.0 { total += weight }
+            }
+            let denom = if total > 0.0 { total } else { rows.to_f64() }
+            for r in 0..rows.to_u64() {
+                let (first, c) = grid_row(count, rows, r.to_u32())
+                let weight = if c != 0 { items[first].cross } else { 1.0 }
+                running += if total > 0.0 {
+                    if weight > 0.0 { weight } else { 0.0 }
+                } else { 1.0 }
+                let boundary: i32 = if r + 1 == rows.to_u64() {
+                    avail
+                } else {
+                    round_i64(avail.to_f64() * running / denom).to_i32()
+                }
+                let low = previous + 1
+                let high = avail - (rows.to_i32() - 1 - r.to_i32())
+                if boundary > high { boundary = high }
+                if boundary < low { boundary = low }
+                let box_ = inner_area
+                box_.y = inner_area.y + previous + r.to_i32() * used_gap
+                box_.height = (boundary - previous).to_u32()
+                lay_out_range(mut items, first, c, box_, true, inner, false)
+                previous = boundary
+            }
+        },
+        SCROLLING => arrange_scrolling(w, mut items, count, inner_area, inner),
+        _ => arrange_master(w, mut items, count, inner_area, inner),
+    }
+}
+
+// -------------------------------------------------------- neighbours
+
+@export("blood_tile_neighbour")
+pub fn neighbour(items: [TileItem], n: u32, from: u32, dir: i32) -> i32 {
+    if from >= n || from.to_u64() >= items.len() { return -1 }
+    let count = if n.to_u64() > items.len() { items.len().to_u32() } else { n }
+    let a = items[from].rect
+    let best: i64 = -1
+    let best_distance: i64 = 0
+    let best_overlap: i64 = 0
+    let best_centre: i64 = 0
+    for j in 0..count.to_u64() {
+        if j == from.to_u64() { continue }
+        let b = items[j].rect
+        let (distance, overlap, centre) = match dir {
+            DIR_LEFT => (
+                a.x.to_i64() - (b.x.to_i64() + b.width.to_i64()),
+                span_overlap(a.y, a.height, b.y, b.height),
+                (a.y.to_i64() * 2 + a.height.to_i64()) - (b.y.to_i64() * 2 + b.height.to_i64()),
+            ),
+            DIR_RIGHT => (
+                b.x.to_i64() - (a.x.to_i64() + a.width.to_i64()),
+                span_overlap(a.y, a.height, b.y, b.height),
+                (a.y.to_i64() * 2 + a.height.to_i64()) - (b.y.to_i64() * 2 + b.height.to_i64()),
+            ),
+            DIR_UP => (
+                a.y.to_i64() - (b.y.to_i64() + b.height.to_i64()),
+                span_overlap(a.x, a.width, b.x, b.width),
+                (a.x.to_i64() * 2 + a.width.to_i64()) - (b.x.to_i64() * 2 + b.width.to_i64()),
+            ),
+            _ => (
+                b.y.to_i64() - (a.y.to_i64() + a.height.to_i64()),
+                span_overlap(a.x, a.width, b.x, b.width),
+                (a.x.to_i64() * 2 + a.width.to_i64()) - (b.x.to_i64() * 2 + b.width.to_i64()),
+            ),
+        }
+        if distance < 0 { continue }
+        let centre_abs = if centre < 0 { -centre } else { centre }
+        let better = if best < 0 {
+            true
+        } else if (best_overlap > 0) != (overlap > 0) {
+            overlap > 0
+        } else if distance != best_distance {
+            distance < best_distance
+        } else if overlap != best_overlap {
+            overlap > best_overlap
+        } else {
+            centre_abs < best_centre
+        }
+        if better {
+            best = j.to_i64()
+            best_distance = distance
+            best_overlap = overlap
+            best_centre = centre_abs
+        }
+    }
+    best.to_i32()
+}
+
+@export("blood_tile_at")
+pub fn at(items: [TileItem], n: u32, x: i32, y: i32) -> i32 {
+    let count = if n.to_u64() > items.len() { items.len().to_u32() } else { n }
+    for i in 0..count.to_u64() {
+        let r = items[i].rect
+        if x >= r.x && y >= r.y && x < r.x + r.width.to_i32() &&
+           y < r.y + r.height.to_i32() { return i.to_i32() }
+    }
+    -1
+}
+
+// ------------------------------------------------------------ resize
+
+/// Transfers weight between two 1-element slices so every access is bounds-checked.
+priv fn transfer_slice(mut wa: [f64], mut wb: [f64], min_a: i32, min_b: i32,
+                       total: f64, net: i32, delta: i32) -> bool {
+    if net <= 0 || total <= 0.0 || delta == 0 || wa.len() < 1 || wb.len() < 1 { return false }
+    let rate = total / net.to_f64()
+    let dw = delta.to_f64() * rate
+    let low = std.num.max(min_a, 1).to_f64() * rate - wa[0]
+    let high = wb[0] - std.num.max(min_b, 1).to_f64() * rate
+    if low > high { return false }
+    if dw < low { dw = low }
+    if dw > high { dw = high }
+    if dw > -1e-9 && dw < 1e-9 { return false }
+    wa[0] += dw
+    wb[0] -= dw
+    true
+}
+
+priv fn run_total(items: [TileItem], first: u32, count: u32) -> f64 {
+    let total: f64 = 0.0
+    for i in first.to_u64()..(first + count).to_u64() {
+        if items[i].main > 0.0 { total += items[i].main }
+    }
+    if total > 0.0 { total } else { count.to_f64() }
+}
+
+priv fn resize_in_run(mut items: [TileItem], first: u32, count: u32,
+                      i: u32, dir: i32, delta: i32, extent: i32, gap: i32) -> bool {
+    if count < 2 { return false }
+    let j: u32 = 0
+    if dir_forward(dir) {
+        if i + 1 >= first + count { return false }
+        j = i + 1
+    } else {
+        if i <= first { return false }
+        j = i - 1
+    }
+    let horizontal = dir_horizontal(dir)
+    let min_a = if horizontal { items[i].min_width.to_i32() } else { items[i].min_height.to_i32() }
+    let min_b = if horizontal { items[j].min_width.to_i32() } else { items[j].min_height.to_i32() }
+    let total = run_total(items, first, count)
+    let net = net_extent(extent, count, gap)
+    // Two 1-element slices pointing at items[i].main and items[j].main.
+    let a: [f64; 1] = [items[i].main]
+    let b: [f64; 1] = [items[j].main]
+    let ok = transfer_slice(mut a, mut b, min_a, min_b, total, net, delta)
+    if ok {
+        items[i].main = a[0]
+        items[j].main = b[0]
+    }
+    ok
+}
+
+priv fn resize_grid(mut items: [TileItem], n: u32, i: u32, dir: i32,
+                    delta: i32, area: Rect, inner: i32) -> bool {
+    let rows = grid_rows(n)
+    let row = grid_row_of(n, rows, i)
+    let (first, count) = grid_row(n, rows, row)
+    if dir_horizontal(dir) {
+        return resize_in_run(mut items, first, count, i, dir, delta,
+                             area.width.to_i32(), inner)
+    }
+    if rows < 2 { return false }
+    let other: u32 = 0
+    if dir_forward(dir) {
+        if row + 1 >= rows { return false }
+        other = row + 1
+    } else {
+        if row == 0 { return false }
+        other = row - 1
+    }
+    let (other_first, _) = grid_row(n, rows, other)
+    let total: f64 = 0.0
+    for r in 0..rows.to_u64() {
+        let (f, c) = grid_row(n, rows, r.to_u32())
+        total += if c != 0 && items[f].cross > 0.0 { items[f].cross } else { 1.0 }
+    }
+    let (_, other_count) = grid_row(n, rows, other)
+    let min_a = group_minimum(items, first, count, false)
+    let min_b = group_minimum(items, other_first, other_count, false)
+    let a: [f64; 1] = [items[first].cross]
+    let b: [f64; 1] = [items[other_first].cross]
+    let ok = transfer_slice(mut a, mut b, min_a, min_b,
+                            total, net_extent(area.height.to_i32(), rows, inner), delta)
+    if ok {
+        items[first].cross = a[0]
+        items[other_first].cross = b[0]
+    }
+    ok
+}
+
+priv fn resize_master(mut ws: TileWs, mut items: [TileItem], n: u32,
+                      i: u32, dir: i32, delta: i32, area: Rect, inner: i32) -> bool {
+    let horizontal = side_horizontal(ws.master_side)
+    let first = side_first(ws.master_side)
+    let nm = master_group(ws, n)
+    let in_master = i < nm
+    let extent = if horizontal { area.width.to_i32() } else { area.height.to_i32() }
+    let cross = if horizontal { area.height.to_i32() } else { area.width.to_i32() }
+    if dir_horizontal(dir) != horizontal {
+        if in_master {
+            return resize_in_run(mut items, 0, nm, i, dir, delta, cross, inner)
+        }
+        return resize_in_run(mut items, nm, n - nm, i, dir, delta, cross, inner)
+    }
+    let (ok, master_px, stack_px, _) = master_split(ws, n, extent, inner)
+    if !ok { return false }
+    let toward_fence = if in_master {
+        dir_forward(dir) == first
+    } else {
+        dir_forward(dir) != first
+    }
+    if !toward_fence { return false }
+    let want = if in_master { master_px + delta } else { master_px - delta }
+    let avail = master_px + stack_px
+    let least_master = group_minimum(items, 0, nm, horizontal)
+    let least_stack = group_minimum(items, nm, n - nm, horizontal)
+    if least_master + least_stack > avail { return false }
+    if want < least_master { want = least_master }
+    if want > avail - least_stack { want = avail - least_stack }
+    if want == master_px { return false }
+    ws.master_ratio = want.to_f64() / avail.to_f64()
+    true
+}
+
+@export("blood_tile_resize")
+pub fn resize(mut ws: [TileWs], mut items: [TileItem], n: u32, i: u32,
+              dir: i32, delta: i32, area: Rect, inner: i32, outer: i32) -> bool {
+    if n == 0 || i >= n || n > MAX_WINDOWS.to_u32() || delta == 0 ||
+       ws.len() < 1 || i.to_u64() >= items.len() { return false }
+    let count = if n.to_u64() > items.len() { items.len().to_u32() } else { n }
+    let w = ws[0]
+    let inner_area = shrink(area, outer)
+    let ok = false
+    match w.layout {
+        MONOCLE => {},
+        COLUMNS => {
+            if dir_horizontal(dir) {
+                ok = resize_in_run(mut items, 0, count, i, dir, delta,
+                                   inner_area.width.to_i32(), inner)
+            }
+        },
+        ROWS => {
+            if !dir_horizontal(dir) {
+                ok = resize_in_run(mut items, 0, count, i, dir, delta,
+                                   inner_area.height.to_i32(), inner)
+            }
+        },
+        GRID => ok = resize_grid(mut items, count, i, dir, delta, inner_area, inner),
+        SCROLLING => {
+            let ratio = if w.column_ratio > 0.0 { w.column_ratio } else { 0.5 }
+            if !(ratio > 0.0) { ratio = 0.5 }
+            let total = run_total(items, 0, count)
+            let j: u32 = 0
+            if !dir_horizontal(dir) || count < 2 { ok = false } else {
+                if dir_forward(dir) {
+                    if i + 1 >= count { ok = false } else { j = i + 1 }
+                } else {
+                    if i == 0 { ok = false } else { j = i - 1 }
+                }
+                if dir_forward(dir) && i + 1 < count || !dir_forward(dir) && i > 0 {
+                    let min_a = if items[i].min_width.to_i64() > I32_MAX {
+                        I32_MAX.to_i32() } else { items[i].min_width.to_i32() }
+                    let min_b = if items[j].min_width.to_i64() > I32_MAX {
+                        I32_MAX.to_i32() } else { items[j].min_width.to_i32() }
+                    let net = inner_area.width.to_f64() * ratio * total
+                    if net < 1.0 { net = 1.0 }
+                    let a: [f64; 1] = [items[i].main]
+                    let b: [f64; 1] = [items[j].main]
+                    ok = transfer_slice(mut a, mut b, min_a, min_b, total,
+                                        round_i64(net).to_i32(), delta)
+                    if ok {
+                        items[i].main = a[0]
+                        items[j].main = b[0]
+                    }
+                }
+            }
+        },
+        _ => ok = resize_master(mut w, mut items, count, i, dir, delta, inner_area, inner),
+    }
+    if ok { ws[0] = w }
+    ok
+}
+
+@export("blood_tile_equalize")
+pub fn equalize(mut ws: [TileWs], mut items: [TileItem], n: u32) {
+    let count = if n.to_u64() > items.len() { items.len().to_u32() } else { n }
+    for i in 0..count.to_u64() {
+        items[i].main = 1.0
+        items[i].cross = 1.0
+    }
+    if ws.len() >= 1 { ws[0].master_ratio = 0.5 }
+}

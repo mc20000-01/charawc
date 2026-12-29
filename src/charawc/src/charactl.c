@@ -47,11 +47,18 @@ usage(FILE *out, const char *name)
 	    "  %s move #4 40 0\n"
 	    "  %s maximize term\n"
 	    "  %s list_windows\n"
-	    "  %s snapshot <path> <compositor-pid>\n\n"
+	    "  %s snapshot <path> <compositor-pid>\n"
+	    "  %s scrshot\n"
+	    "  %s scrshot_region\n"
+	    "  %s menu\n"
+	    "  %s config\n\n"
 	    "snapshot records the running windows and client command lines for a\n"
 	    "restart; it only reads from the compositor.\n\n"
+	    "scrshot saves the active monitor to ~/Pictures/Screenshots.\n"
+	    "scrshot_region lets you click two corners. menu opens the app launcher.\n"
+	    "config opens the built-in configuration editor.\n\n"
 	    "See CONFIG.md for the full command list.\n",
-	    name, name, name, name, name, name);
+	    name, name, name, name, name, name, name, name, name, name);
 }
 
 static int

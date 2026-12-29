@@ -1,0 +1,5 @@
+Package {
+    name: "chara_blood"
+    entry: "chara_blood.main"
+    ffi: Ffi { symbols: ["blood_tile_*", "blood_ov_*", "blood_pam_*", "blood_buf_*", "blood_ipc_*", "blood_menu_*", "blood_shot_*", "blood_cfg_*"] }
+}

@@ -1,0 +1,464 @@
+/// Pure application menu logic: desktop entry parsing, search ranking,
+/// Exec parsing, and card/row layout. No file I/O, drawing, or spawning here.
+namespace chara_blood
+
+priv fn ascii_lower(ch: u8) -> u8 {
+    if ch >= 65u8 && ch <= 90u8 { return ch + 32u8 }
+    ch
+}
+
+priv fn is_space(ch: u8) -> bool {
+    ch == 32u8 || ch == 9u8 || ch == 10u8 || ch == 13u8
+}
+
+priv fn is_field_code(ch: u8) -> bool {
+    ch == 102u8 || ch == 70u8 || ch == 117u8 || ch == 85u8 ||
+    ch == 105u8 || ch == 99u8 || ch == 107u8 || ch == 100u8 ||
+    ch == 68u8 || ch == 110u8 || ch == 78u8 || ch == 118u8 ||
+    ch == 109u8
+}
+
+priv fn bytes_equal(buf: [u8], start: u64, len: u64, lit: [u8]) -> bool {
+    if len != lit.len() { return false }
+    if start > buf.len() || len > buf.len() - start { return false }
+    for i in 0..len {
+        if buf[start + i] != lit[i] { return false }
+    }
+    true
+}
+
+/// Rank one name against a query. -1 means no match. Empty query matches all.
+pub fn menu_score(name: [u8], query: [u8]) -> i32 {
+    if query.len() == 0u64 { return 1 }
+    if query.len() > name.len() { return -1 }
+    let qlen = query.len()
+    let nlen = name.len()
+    let prefix = true
+    let i: u64 = 0
+    while i < qlen {
+        if ascii_lower(name[i]) != ascii_lower(query[i]) {
+            prefix = false
+            break
+        }
+        i += 1u64
+    }
+    if prefix {
+        let shortest = if nlen < 400u64 { nlen } else { 400u64 }
+        return 1000 - shortest.to_i32()
+    }
+    i = 1u64
+    while i + qlen <= nlen {
+        let matched = true
+        let j: u64 = 0
+        while j < qlen {
+            if ascii_lower(name[i + j]) != ascii_lower(query[j]) {
+                matched = false
+                break
+            }
+            j += 1u64
+        }
+        if matched {
+            let prev = name[i - 1u64]
+            let boundary = prev == 32u8 || prev == 45u8 || prev == 95u8 ||
+                           prev == 46u8 || prev == 47u8
+            let shortest = if nlen < 300u64 { nlen } else { 300u64 }
+            if boundary { return 600 - shortest.to_i32() }
+            let shortest2 = if nlen < 200u64 { nlen } else { 200u64 }
+            return 300 - shortest2.to_i32()
+        }
+        i += 1u64
+    }
+    -1
+}
+
+/// Filter and rank entries. Names are stored as slices of names_flat.
+/// Writes matching entry indexes into order, best first, stable on ties.
+@export("blood_menu_filter")
+pub fn menu_filter(names_flat: [u8], offsets: [u32], lengths: [u32],
+                   count: u32, query: [u8], mut order: [u32]) -> i32 {
+    if count == 0u32 { return 0 }
+    if count.to_u64() > offsets.len() || count.to_u64() > lengths.len() ||
+       order.len() < count.to_u64() { return -1 }
+    let out_count: u64 = 0
+    for i in 0..count.to_u64() {
+        let start = offsets[i].to_u64()
+        let len = lengths[i].to_u64()
+        if start > names_flat.len() || len > names_flat.len() - start { return -1 }
+        let score = menu_score(names_flat[start..start + len], query)
+        if score >= 0 {
+            let pos = out_count
+            while pos > 0u64 {
+                let prev_idx = order[pos - 1u64].to_u64()
+                let pstart = offsets[prev_idx].to_u64()
+                let plen = lengths[prev_idx].to_u64()
+                let pscore = menu_score(names_flat[pstart..pstart + plen], query)
+                if pscore >= score { break }
+                order[pos] = order[pos - 1u64]
+                pos -= 1u64
+            }
+            order[pos] = i.to_u32()
+            out_count += 1u64
+        }
+    }
+    out_count.to_i32()
+}
+
+/// Parse a desktop Exec value into argv tokens. Handles quotes, escapes,
+/// %% and drops desktop field codes. Writes token bytes into out and their
+/// offsets/lengths. Returns argc, or -1 on malformed/oversized input.
+@export("blood_menu_exec_parse")
+pub fn menu_exec_parse(exec: [u8], mut out: [u8], mut offsets: [u32],
+                       mut lengths: [u32], max_args: u32) -> i32 {
+    let cap = std.num.min(max_args.to_u64(), std.num.min(offsets.len(), lengths.len()))
+    let i: u64 = 0
+    let out_pos: u64 = 0
+    let argc: u64 = 0
+    while i < exec.len() {
+        while i < exec.len() && is_space(exec[i]) { i += 1u64 }
+        if i >= exec.len() { break }
+        if argc >= cap { return -1 }
+        let token_start = out_pos
+        let started = false
+        let in_single = false
+        let in_double = false
+        let done = false
+        while i < exec.len() && !done {
+            let ch = exec[i]
+            if in_single {
+                if ch == 39u8 {
+                    in_single = false
+                    i += 1u64
+                    started = true
+                } else {
+                    if out_pos >= out.len() { return -1 }
+                    out[out_pos] = ch
+                    out_pos += 1u64
+                    i += 1u64
+                    started = true
+                }
+            } else if in_double {
+                if ch == 34u8 {
+                    in_double = false
+                    i += 1u64
+                    started = true
+                } else if ch == 92u8 {
+                    i += 1u64
+                    if i >= exec.len() { return -1 }
+                    if out_pos >= out.len() { return -1 }
+                    out[out_pos] = exec[i]
+                    out_pos += 1u64
+                    i += 1u64
+                    started = true
+                } else if ch == 37u8 {
+                    i += 1u64
+                    if i >= exec.len() { return -1 }
+                    let code = exec[i]
+                    if code == 37u8 {
+                        if out_pos >= out.len() { return -1 }
+                        out[out_pos] = 37u8
+                        out_pos += 1u64
+                        started = true
+                    } else if !is_field_code(code) {
+                        if out_pos + 2u64 > out.len() { return -1 }
+                        out[out_pos] = 37u8
+                        out[out_pos + 1u64] = code
+                        out_pos += 2u64
+                        started = true
+                    }
+                    i += 1u64
+                } else {
+                    if out_pos >= out.len() { return -1 }
+                    out[out_pos] = ch
+                    out_pos += 1u64
+                    i += 1u64
+                    started = true
+                }
+            } else {
+                if is_space(ch) {
+                    done = true
+                } else if ch == 34u8 {
+                    in_double = true
+                    i += 1u64
+                    started = true
+                } else if ch == 39u8 {
+                    in_single = true
+                    i += 1u64
+                    started = true
+                } else if ch == 92u8 {
+                    i += 1u64
+                    if i >= exec.len() { return -1 }
+                    if out_pos >= out.len() { return -1 }
+                    out[out_pos] = exec[i]
+                    out_pos += 1u64
+                    i += 1u64
+                    started = true
+                } else if ch == 37u8 {
+                    i += 1u64
+                    if i >= exec.len() { return -1 }
+                    let code = exec[i]
+                    if code == 37u8 {
+                        if out_pos >= out.len() { return -1 }
+                        out[out_pos] = 37u8
+                        out_pos += 1u64
+                        started = true
+                    } else if !is_field_code(code) {
+                        if out_pos + 2u64 > out.len() { return -1 }
+                        out[out_pos] = 37u8
+                        out[out_pos + 1u64] = code
+                        out_pos += 2u64
+                        started = true
+                    }
+                    i += 1u64
+                } else {
+                    if out_pos >= out.len() { return -1 }
+                    out[out_pos] = ch
+                    out_pos += 1u64
+                    i += 1u64
+                    started = true
+                }
+            }
+        }
+        if in_single || in_double { return -1 }
+        if started {
+            offsets[argc] = token_start.to_u32()
+            lengths[argc] = (out_pos - token_start).to_u32()
+            argc += 1u64
+        }
+    }
+    argc.to_i32()
+}
+
+/// Parse one .desktop file. Returns 0 for a launchable application, 1 to skip,
+/// -1 for malformed or oversized fields. Lengths receives [name_len, exec_len].
+@export("blood_menu_desktop_parse")
+pub fn menu_desktop_parse(file: [u8], mut name: [u8], mut exec: [u8],
+                          mut lengths: [u32]) -> i32 {
+    if name.len() < 1u64 || exec.len() < 1u64 || lengths.len() < 2u64 { return -1 }
+    let in_group = false
+    let is_app = false
+    let rejected = false
+    let name_len: u64 = 0
+    let exec_len: u64 = 0
+    let i: u64 = 0
+    while i < file.len() {
+        let line_start = i
+        while i < file.len() && file[i] != 10u8 { i += 1u64 }
+        let line_end = i
+        if line_end > line_start && file[line_end - 1u64] == 13u8 { line_end -= 1u64 }
+        let ls = line_start
+        while ls < line_end && (file[ls] == 32u8 || file[ls] == 9u8) { ls += 1u64 }
+        let le = line_end
+        while le > ls && (file[le - 1u64] == 32u8 || file[le - 1u64] == 9u8) { le -= 1u64 }
+        if ls < le {
+            if file[ls] == 91u8 {
+                if file[le - 1u64] == 93u8 && le - ls >= 2u64 {
+                    in_group = bytes_equal(file, ls + 1u64, le - ls - 2u64, b"Desktop Entry")
+                } else {
+                    in_group = false
+                }
+            } else if in_group {
+                let eq = ls
+                while eq < le && file[eq] != 61u8 { eq += 1u64 }
+                if eq < le {
+                    let key_len = eq - ls
+                    let val_start = eq + 1u64
+                    let val_len = le - val_start
+                    if bytes_equal(file, ls, key_len, b"Type") {
+                        is_app = bytes_equal(file, val_start, val_len, b"Application")
+                        if !is_app { rejected = true }
+                    } else if bytes_equal(file, ls, key_len, b"NoDisplay") ||
+                              bytes_equal(file, ls, key_len, b"Hidden") ||
+                              bytes_equal(file, ls, key_len, b"Terminal") {
+                        if bytes_equal(file, val_start, val_len, b"true") { rejected = true }
+                    } else if bytes_equal(file, ls, key_len, b"Name") {
+                        if name_len == 0u64 && val_len > 0u64 {
+                            if val_len >= name.len() { return -1 }
+                            for k in 0..val_len { name[k] = file[val_start + k] }
+                            name_len = val_len
+                        }
+                    } else if bytes_equal(file, ls, key_len, b"Exec") {
+                        if exec_len == 0u64 && val_len > 0u64 {
+                            if val_len >= exec.len() { return -1 }
+                            for k in 0..val_len { exec[k] = file[val_start + k] }
+                            exec_len = val_len
+                        }
+                    }
+                }
+            }
+        }
+        if i < file.len() { i += 1u64 }
+    }
+    if rejected || !is_app || name_len == 0u64 || exec_len == 0u64 { return 1 }
+    name[name_len] = 0u8
+    exec[exec_len] = 0u8
+    lengths[0] = name_len.to_u32()
+    lengths[1] = exec_len.to_u32()
+    0
+}
+
+/// Lay out the application menu card. out receives:
+/// card_x, card_y, card_w, card_h, list_x, list_y, list_w, row_h,
+/// visible_rows, header_h, footer_h. Returns visible_rows, or 0 if screen
+/// is too small (under 120x200).
+@export("blood_menu_layout")
+pub fn menu_layout(screen_w: u32, screen_h: u32, row_count: u32, max_rows: u32,
+                   mut out: [i32]) -> u32 {
+    if out.len() < 11u64 || screen_w < 120u32 || screen_h < 200u32 { return 0u32 }
+    let margin: i64 = 24
+    let pref_w: i64 = 640
+    let header: i64 = 56
+    let row_h: i64 = 34
+    let footer: i64 = 28
+    let sw = screen_w.to_i64()
+    let sh = screen_h.to_i64()
+    let avail_w = sw - 2 * margin
+    let avail_h = sh - 2 * margin
+    let card_w = if avail_w < pref_w { avail_w } else { pref_w }
+    let fit_rows = (avail_h - header - footer) / row_h
+    let max_display = std.num.min(max_rows.to_i64(), fit_rows)
+    let visible = std.num.min(row_count.to_i64(), max_display)
+    let shown_rows = if visible < 1 { 1 } else { visible }
+    let card_h = header + shown_rows * row_h + footer
+    let card_x = (sw - card_w) / 2
+    let card_y = (sh - card_h) / 2
+    let inset = std.num.min(16, card_w / 4)
+    let list_x = card_x + inset
+    let list_w = card_w - 2 * inset
+    out[0] = card_x.to_i32()
+    out[1] = card_y.to_i32()
+    out[2] = card_w.to_i32()
+    out[3] = card_h.to_i32()
+    out[4] = list_x.to_i32()
+    out[5] = (card_y + header).to_i32()
+    out[6] = list_w.to_i32()
+    out[7] = row_h.to_i32()
+    out[8] = visible.to_i32()
+    out[9] = header.to_i32()
+    out[10] = footer.to_i32()
+    visible.to_u32()
+}
+
+test "desktop parser accepts applications and skips hidden or invalid entries" (seed: u64) {
+    let name: [u8; 64] = [0u8; 64]
+    let exec: [u8; 128] = [0u8; 128]
+    let lens: [u32; 2] = [0u32; 2]
+    let app = b"[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %U\nComment=Web\n"
+    assert menu_desktop_parse(app, mut name, mut exec, mut lens) == 0
+    assert lens[0] == 7u32 && lens[1] == 10u32
+    assert name[0] == 70u8 && name[6] == 120u8 && name[7] == 0u8
+    assert exec[0] == 102u8 && exec[6] == 120u8 && exec[7] == 32u8 && exec[8] == 37u8 && exec[9] == 85u8
+
+    let hidden = b"[Desktop Entry]\nType=Application\nName=Hid\nExec=hid\nNoDisplay=true\n"
+    assert menu_desktop_parse(hidden, mut name, mut exec, mut lens) == 1
+    let term = b"[Desktop Entry]\nType=Application\nName=Term\nExec=top\nTerminal=true\n"
+    assert menu_desktop_parse(term, mut name, mut exec, mut lens) == 1
+    let link = b"[Desktop Entry]\nType=Link\nName=URL\nExec=x\n"
+    assert menu_desktop_parse(link, mut name, mut exec, mut lens) == 1
+    let wrong = b"[Other]\nType=Application\nName=No\nExec=no\n"
+    assert menu_desktop_parse(wrong, mut name, mut exec, mut lens) == 1
+    let empty = b"[Desktop Entry]\nType=Application\nName=NoExec\n"
+    assert menu_desktop_parse(empty, mut name, mut exec, mut lens) == 1
+    let small: [u8; 4] = [0u8; 4]
+    assert menu_desktop_parse(app, mut small, mut exec, mut lens) == -1
+
+    let state = seed + 3
+    for round in 0..20 {
+        let (s1, v) = (state, state >> 33)
+        state = s1.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let n = (v % 12u64) + 1u64
+        let f: [u8; 64] = [0u8; 64]
+        let at: u64 = 0
+        let hdr = b"[Desktop Entry]\nType=Application\nName="
+        for k in 0..hdr.len() { f[at + k] = hdr[k] }
+        at += hdr.len()
+        for k in 0..n { f[at + k] = 65u8 + (k % 26u64).to_u8() }
+        at += n
+        let mid = b"\nExec=app"
+        for k in 0..mid.len() { f[at + k] = mid[k] }
+        at += mid.len()
+        f[at] = 10u8
+        at += 1u64
+        assert menu_desktop_parse(f[0..at], mut name, mut exec, mut lens) == 0
+        assert lens[0] == n.to_u32() && lens[1] == 3u32
+    }
+}
+
+test "menu search ranks prefix, word start, and substring stably" (seed: u64) {
+    let flat: [u8; 35] = b"Firefox\x00Files\x00Text Editor\x00Terminal\x00"
+    let offs: [u32; 5] = [0u32, 8u32, 14u32, 26u32, 35u32]
+    let lens: [u32; 5] = [7u32, 5u32, 11u32, 8u32, 0u32]
+    let order: [u32; 5] = [0u32; 5]
+    assert menu_filter(flat, offs, lens, 4u32, b"", mut order) == 4
+    assert order[0] == 0u32 && order[1] == 1u32 && order[2] == 2u32 && order[3] == 3u32
+    assert menu_filter(flat, offs, lens, 4u32, b"f", mut order) == 2
+    assert order[0] == 1u32 && order[1] == 0u32
+    assert menu_filter(flat, offs, lens, 4u32, b"term", mut order) == 1
+    assert order[0] == 3u32
+    assert menu_filter(flat, offs, lens, 4u32, b"fox", mut order) == 1
+    assert order[0] == 0u32
+    assert menu_filter(flat, offs, lens, 4u32, b"zzz", mut order) == 0
+    assert menu_score(b"firefox", b"fire") > menu_score(b"firefox", b"fox")
+    assert menu_score(b"Text Editor", b"editor") > menu_score(b"Text Editor", b"dit")
+    assert menu_score(b"abc", b"abcd") == -1
+    // Invalid slices are refused instead of read out of bounds.
+    let badoffs: [u32; 1] = [70u32]
+    let badlens: [u32; 1] = [2u32]
+    assert menu_filter(flat, badoffs, badlens, 1u32, b"a", mut order) == -1
+    let small_order: [u32; 1] = [0u32]
+    assert menu_filter(flat, offs, lens, 4u32, b"", mut small_order) == -1
+}
+
+test "Exec parser handles quotes, escapes, field codes, and errors" (seed: u64) {
+    let out: [u8; 128] = [0u8; 128]
+    let offs: [u32; 16] = [0u32; 16]
+    let lens: [u32; 16] = [0u32; 16]
+    let n = menu_exec_parse(b"firefox %U", mut out, mut offs, mut lens, 16u32)
+    assert n == 1 && lens[0] == 7u32
+    let n2 = menu_exec_parse(b"sh -c \"echo hi\" %F --flag", mut out, mut offs, mut lens, 16u32)
+    assert n2 == 4
+    assert lens[0] == 2u32 && lens[1] == 2u32 && lens[2] == 7u32 && lens[3] == 6u32
+    let n3 = menu_exec_parse(b"echo \"a b\" 'c\\d' e\\ f %% %i", mut out, mut offs, mut lens, 16u32)
+    assert n3 == 5
+    assert lens[1] == 3u32 && lens[2] == 3u32 && lens[3] == 3u32 && lens[4] == 1u32
+    assert out[offs[4].to_u64()] == 37u8
+    assert menu_exec_parse(b"\"unclosed", mut out, mut offs, mut lens, 16u32) == -1
+    assert menu_exec_parse(b"a b c", mut out, mut offs, mut lens, 2u32) == -1
+    let tiny: [u8; 2] = [0u8; 2]
+    assert menu_exec_parse(b"long", mut tiny, mut offs, mut lens, 16u32) == -1
+    // A lone field code produces no empty argument.
+    assert menu_exec_parse(b"%U", mut out, mut offs, mut lens, 16u32) == 0
+}
+
+test "menu layout keeps card and list rows inside the screen" (seed: u64) {
+    let state = seed + 29
+    let out: [i32; 11] = [0; 11]
+    for round in 0..80 {
+        let (s1, wv) = (state, state >> 33)
+        state = s1.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let (s2, hv) = (state, state >> 33)
+        state = s2.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let (s3, rv) = (state, state >> 33)
+        state = s3.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let sw = 120u32 + (wv % 3000u64).to_u32()
+        let sh = 200u32 + (hv % 2000u64).to_u32()
+        let rows = (rv % 100u64).to_u32()
+        let visible = menu_layout(sw, sh, rows, 10u32, mut out)
+        assert visible <= 10u32 && visible <= rows
+        assert out[2] > 0 && out[3] > 0
+        assert out[0] >= 0 && out[1] >= 0
+        assert out[0].to_i64() + out[2].to_i64() <= sw.to_i64()
+        assert out[1].to_i64() + out[3].to_i64() <= sh.to_i64()
+        assert out[4] >= out[0] && out[6] > 0
+        assert out[4] + out[6] <= out[0] + out[2]
+        assert out[7] > 0
+        let shown = if visible < 1 { 1 } else { visible }
+        assert out[5] >= out[1] && out[5].to_i64() + shown.to_i64() * out[7].to_i64() <=
+               out[1].to_i64() + out[3].to_i64()
+        assert out[8] == visible.to_i32()
+    }
+    let small: [i32; 11] = [0; 11]
+    assert menu_layout(119, 400, 5, 10, mut small) == 0
+    assert menu_layout(400, 199, 5, 10, mut small) == 0
+    assert menu_layout(1920, 1080, 0, 10, mut out) == 0
+    assert out[8] == 0
+}

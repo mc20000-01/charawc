@@ -42,6 +42,8 @@ enum cmd {
 	 * magnifier, so what is under the pointer does not move with it.
 	 */
 	cmd_zoom, cmd_overview,
+	/* built-in screen/window utilities */
+	cmd_scrshot, cmd_scrshot_region, cmd_menu, cmd_cfg,
 	/* queries */
 	cmd_get_geometry, cmd_get_pid, cmd_get_title, cmd_get_app_id,
 	cmd_get_id, cmd_get_focus, cmd_get_workspace, cmd_get_tiling,

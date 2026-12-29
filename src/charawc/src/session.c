@@ -14,6 +14,7 @@
 
 #include "config.h"
 #include "session.h"
+#include "chara_blood.h"
 
 #define SESSION_WINDOWS 128
 #define SESSION_SCREENS 16
@@ -58,6 +59,17 @@ static bool active;
 static bool legacy_mode;
 
 static void
+check_blood(const char *fn)
+{
+	int32_t code = blood_last_trap_code();
+	if (code != 0) {
+		fprintf(stderr, "chara_blood: trap %d in %s: %s\n",
+		        code, fn, blood_last_trap_msg());
+		abort();
+	}
+}
+
+static void
 free_processes(void)
 {
 	for (size_t i = 0; i < process_count; ++i) {
@@ -86,36 +98,37 @@ chara_session_active(void)
 static void
 write_hex(FILE *file, const char *text)
 {
+	uint8_t encoded[1024];
+
 	if (!text || !*text) {
 		fputc('-', file);
 		return;
 	}
-	for (const unsigned char *p = (const unsigned char *)text; *p; ++p)
-		fprintf(file, "%02x", *p);
+	size_t length = strlen(text);
+	for (size_t at = 0; at < length;) {
+		size_t chunk = length - at;
+
+		if (chunk > sizeof(encoded) / 2)
+			chunk = sizeof(encoded) / 2;
+		int64_t n = blood_buf_hex_encode((const uint8_t *)text + at,
+		                                 chunk, encoded,
+		                                 sizeof(encoded));
+		check_blood("write_hex");
+		if (n > 0)
+			fwrite(encoded, 1, (size_t)n, file);
+		at += chunk;
+	}
 }
 
 static bool
 decode_hex(const char *token, char *out, size_t size)
 {
-	size_t length;
-
-	if (!strcmp(token, "-")) {
-		if (!size)
-			return false;
-		out[0] = '\0';
-		return true;
-	}
-	length = strlen(token);
-	if (length % 2 || length / 2 >= size)
+	if (!token || !size)
 		return false;
-	for (size_t i = 0; i < length / 2; ++i) {
-		unsigned value;
-		if (sscanf(token + i * 2, "%2x", &value) != 1)
-			return false;
-		out[i] = (char)value;
-	}
-	out[length / 2] = '\0';
-	return true;
+	bool ok = blood_buf_hex_decode((const uint8_t *)token,
+	                               strlen(token), (uint8_t *)out, size);
+	check_blood("decode_hex");
+	return ok;
 }
 
 static bool
@@ -136,34 +149,26 @@ read_cmdline(pid_t pid, char ***argv_out, size_t *argc_out)
 	if (length <= 0 || length == (ssize_t)sizeof(buffer))
 		return false;
 
-	size_t argc = 0;
-	for (ssize_t i = 0; i < length; ++i)
-		if (!buffer[i])
-			++argc;
-	if (!argc || argc > SESSION_ARGS)
+	uint32_t offsets[SESSION_ARGS], lengths[SESSION_ARGS];
+	int32_t count = blood_buf_cmdline_split((const uint8_t *)buffer,
+	                                        (size_t)length, offsets,
+	                                        SESSION_ARGS, lengths,
+	                                        SESSION_ARGS, SESSION_ARGS);
+	check_blood("read_cmdline");
+	if (count <= 0)
 		return false;
+	size_t argc = (size_t)count;
 	char **argv = calloc(argc + 1, sizeof(*argv));
 	if (!argv)
 		return false;
-	size_t at = 0;
 	for (size_t i = 0; i < argc; ++i) {
-		size_t start = at;
-		while (at < (size_t)length && buffer[at])
-			++at;
-		if (at == start || at >= (size_t)length) {
-			for (size_t j = 0; j < i; ++j)
-				free(argv[j]);
-			free(argv);
-			return false;
-		}
-		argv[i] = strndup(buffer + start, at - start);
+		argv[i] = strndup(buffer + offsets[i], lengths[i]);
 		if (!argv[i]) {
 			for (size_t j = 0; j < i; ++j)
 				free(argv[j]);
 			free(argv);
 			return false;
 		}
-		++at;
 	}
 	*argv_out = argv;
 	*argc_out = argc;
@@ -278,7 +283,7 @@ vscode_target(pid_t pid, const char *title, char *out, size_t size)
 static void
 append_argument(struct session_process *p, const char *argument)
 {
-	if (p->argc + 1 >= SESSION_ARGS)
+	if (p->argc >= SESSION_ARGS)
 		return;
 	char **argv = realloc(p->argv, (p->argc + 2) * sizeof(*argv));
 	if (!argv)
@@ -567,9 +572,13 @@ read_process(char **save)
 		if (p->argc >= SESSION_ARGS)
 			goto fail;
 		p->argv[p->argc] = malloc(SESSION_TEXT);
-		if (!p->argv[p->argc] ||
-		    !decode_hex(token, p->argv[p->argc], SESSION_TEXT))
+		if (!p->argv[p->argc])
 			goto fail;
+		if (!decode_hex(token, p->argv[p->argc], SESSION_TEXT)) {
+			free(p->argv[p->argc]);
+			p->argv[p->argc] = NULL;
+			goto fail;
+		}
 		++p->argc;
 	}
 	if (!p->argc)
@@ -740,19 +749,18 @@ process_matches(pid_t pid, char *const *argv, size_t argc)
 	close(fd);
 	if (length <= 0)
 		return false;
-	size_t at = 0;
+	uint32_t at = 0;
 	for (size_t i = 0; i < argc; ++i) {
-		if (at >= (size_t)length)
+		int64_t next = blood_buf_cmdline_match_arg(
+		    (const uint8_t *)buffer, (size_t)length, at,
+		    (const uint8_t *)argv[i], strlen(argv[i]));
+
+		check_blood("process_matches");
+		if (next < 0)
 			return false;
-		size_t start = at;
-		while (at < (size_t)length && buffer[at])
-			++at;
-		if (at - start != strlen(argv[i]) ||
-		    memcmp(buffer + start, argv[i], at - start))
-			return false;
-		++at;
+		at = (uint32_t)next;
 	}
-	return true;
+	return (size_t)at == (size_t)length;
 }
 
 void

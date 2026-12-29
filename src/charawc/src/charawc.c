@@ -17,12 +17,21 @@
 #include "genconfig.h"
 #include "login.h"
 #include "session.h"
+#include "menu.h"
+#include "shot.h"
+#include "cfgeditor.h"
 
 struct wm wm;
 struct config config;
 
 static char *config_path;
 static bool reload_queued;
+
+const char *
+chara_config_current_path(void)
+{
+	return config_path;
+}
 /* Set once startup has applied the configuration; a monitor that appears
  * after that has to be caught up on it. */
 static bool started;
@@ -653,6 +662,9 @@ on_scr_geometry(void *data)
 	struct screen *s = data;
 	if (!wm.running) return;
 	if (chara_overview_on_screen(s)) chara_overview_cancel();
+	if (chara_menu_on_screen(s)) chara_menu_cancel();
+	if (chara_shot_on_screen(s)) chara_shot_finish();
+	if (chara_cfg_on_screen(s)) chara_cfg_cancel();
 
 	/* The bar appearing, or a mode change: every workspace on this monitor
 	 * has a different area to fill than it did. reconcile() marks them all. */
@@ -764,6 +776,9 @@ on_scr_destroy(void *data)
 		return;
 	}
 	if (chara_overview_on_screen(s)) chara_overview_cancel();
+	if (chara_menu_on_screen(s)) chara_menu_cancel();
+	if (chara_shot_on_screen(s)) chara_shot_finish();
+	if (chara_cfg_on_screen(s)) chara_cfg_cancel();
 
 	/* Plugged back in, it should go back where the configuration puts it. */
 	wl_list_for_each(m, &config.monitors, link) {
@@ -929,6 +944,9 @@ reload_now(void *data)
 		return 0;
 	}
 	chara_overview_cancel();
+	chara_menu_cancel();
+	chara_shot_finish();
+	chara_cfg_cancel();
 	swc_binding_batch_commit(batch);
 	chara_bindings_replace(&next);
 
@@ -1058,6 +1076,7 @@ restart_now(void *data)
 	setenv(CHARA_RESTART_STATE, state, 1);
 
 	chara_overview_cancel();
+	chara_cfg_cancel();
 	if (bar_pid > 0)
 		signal_bar(SIGTERM);
 	/* Xwayland owns its display lock and socket; let it release them before
@@ -1111,8 +1130,11 @@ on_signal(int number, void *data)
 static void
 cleanup(void)
 {
+	chara_menu_cancel();
+	chara_shot_finish();
 	chara_login_finish();
 	chara_overview_cancel();
+	chara_cfg_cancel();
 	if (bar_pid > 0)
 		signal_bar(SIGTERM);
 	chara_startup_finish();

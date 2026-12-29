@@ -1,0 +1,309 @@
+/// Pure config editor logic: value validation, choice cycling, list scrolling,
+/// Lua string quoting, and card layout. No file I/O, Lua, drawing or input here.
+namespace chara_blood
+
+/// Quote bytes as a Lua double-quoted string literal. Returns the number of
+/// bytes written (including the quotes), or -1 if out is too small.
+@export("blood_cfg_lua_quote")
+pub fn cfg_lua_quote(text: [u8], mut out: [u8]) -> i64 {
+    if out.len() < 2u64 { return -1 }
+    let pos: u64 = 0
+    out[pos] = 34u8
+    pos += 1u64
+    for i in 0..text.len() {
+        let ch = text[i]
+        let need: u64 = if ch == 34u8 || ch == 92u8 || ch == 10u8 ||
+                           ch == 13u8 || ch == 9u8 { 2u64 }
+                        else if ch < 32u8 || ch == 127u8 { 4u64 }
+                        else { 1u64 }
+        if pos + need >= out.len() { return -1 }
+        if ch == 34u8 {
+            out[pos] = 92u8
+            out[pos + 1u64] = 34u8
+            pos += 2u64
+        } else if ch == 92u8 {
+            out[pos] = 92u8
+            out[pos + 1u64] = 92u8
+            pos += 2u64
+        } else if ch == 10u8 {
+            out[pos] = 92u8
+            out[pos + 1u64] = 110u8
+            pos += 2u64
+        } else if ch == 13u8 {
+            out[pos] = 92u8
+            out[pos + 1u64] = 114u8
+            pos += 2u64
+        } else if ch == 9u8 {
+            out[pos] = 92u8
+            out[pos + 1u64] = 116u8
+            pos += 2u64
+        } else if ch < 32u8 || ch == 127u8 {
+            out[pos] = 92u8
+            out[pos + 1u64] = 48u8 + (ch / 100u8) % 10u8
+            out[pos + 2u64] = 48u8 + (ch / 10u8) % 10u8
+            out[pos + 3u64] = 48u8 + ch % 10u8
+            pos += 4u64
+        } else {
+            out[pos] = ch
+            pos += 1u64
+        }
+    }
+    out[pos] = 34u8
+    pos += 1u64
+    pos.to_i64()
+}
+
+/// Parse a trimmed decimal integer. Writes out[0] and returns true on success.
+/// Accepts an optional leading sign and rejects values over one billion.
+@export("blood_cfg_int_parse")
+pub fn cfg_int_parse(value: [u8], mut out: [i32]) -> bool {
+    if out.len() < 1u64 { return false }
+    let start: u64 = 0
+    let end = value.len()
+    while start < end && (value[start] == 32u8 || value[start] == 9u8) {
+        start += 1u64
+    }
+    while end > start && (value[end - 1u64] == 32u8 || value[end - 1u64] == 9u8) {
+        end -= 1u64
+    }
+    if start >= end { return false }
+    let neg = false
+    if value[start] == 45u8 {
+        neg = true
+        start += 1u64
+    } else if value[start] == 43u8 {
+        start += 1u64
+    }
+    if start >= end { return false }
+    let acc: i64 = 0
+    for i in start..end {
+        let ch = value[i]
+        if ch < 48u8 || ch > 57u8 { return false }
+        acc = acc * 10 + (ch - 48u8).to_i64()
+        if acc > 1000000000 { return false }
+    }
+    if neg { acc = 0 - acc }
+    out[0] = acc.to_i32()
+    true
+}
+
+/// Check a #RRGGBB or #AARRGGBB colour string, matching charaWC's parser.
+@export("blood_cfg_color_valid")
+pub fn cfg_color_valid(text: [u8]) -> bool {
+    if text.len() != 7u64 && text.len() != 9u64 { return false }
+    if text[0] != 35u8 { return false }
+    for i in 1..text.len() {
+        let ch = text[i]
+        let digit = (ch >= 48u8 && ch <= 57u8) ||
+                    (ch >= 65u8 && ch <= 70u8) ||
+                    (ch >= 97u8 && ch <= 102u8)
+        if !digit { return false }
+    }
+    true
+}
+
+/// Cycle a choice value through a flat list of choices. dir < 0 goes back,
+/// otherwise forward. Unknown values start at the first (or last) choice.
+/// Writes the chosen value into out and returns its length, or -1.
+@export("blood_cfg_cycle")
+pub fn cfg_cycle(value: [u8], choices: [u8], offsets: [u32], lengths: [u32],
+                 count: u32, dir: i32, mut out: [u8]) -> i64 {
+    if count == 0u32 || count.to_u64() > offsets.len() ||
+       count.to_u64() > lengths.len() { return -1 }
+    let found: i64 = -1
+    for i in 0..count.to_u64() {
+        let start = offsets[i].to_u64()
+        let len = lengths[i].to_u64()
+        if start > choices.len() || len > choices.len() - start { return -1 }
+        if len == value.len() {
+            let same = true
+            for j in 0..len {
+                if value[j] != choices[start + j] {
+                    same = false
+                    break
+                }
+            }
+            if same && found < 0 { found = i.to_i64() }
+        }
+    }
+    let step: i64 = if dir < 0i32 { -1 } else { 1 }
+    let n = count.to_i64()
+    let idx: i64 = if found >= 0 { found + step }
+                    else if step < 0 { n - 1 }
+                    else { 0 }
+    let wrapped: i64 = if idx < 0 { idx + n }
+                       else if idx >= n { idx - n }
+                       else { idx }
+    let start = offsets[wrapped.to_u64()].to_u64()
+    let len = lengths[wrapped.to_u64()].to_u64()
+    if start > choices.len() || len > choices.len() - start ||
+       len > out.len() { return -1 }
+    for j in 0..len { out[j] = choices[start + j] }
+    len.to_i64()
+}
+
+/// Keep the selected row inside the visible window. Returns the new scroll.
+@export("blood_cfg_scroll")
+pub fn cfg_scroll(selected: u32, scroll: u32, visible: u32, count: u32) -> i64 {
+    if count == 0u32 || visible == 0u32 { return 0 }
+    let cnt = count.to_i64()
+    let vis = visible.to_i64()
+    if cnt <= vis { return 0 }
+    let sel = selected.to_i64()
+    let s = scroll.to_i64()
+    if sel < s { s = sel }
+    if sel >= s + vis { s = sel - vis + 1 }
+    if s + vis > cnt { s = cnt - vis }
+    if s < 0 { s = 0 }
+    s
+}
+
+/// Lay out the config editor card. out receives:
+/// card_x, card_y, card_w, card_h, list_x, list_y, list_w, row_h,
+/// visible_rows, header_h, footer_h. Returns visible_rows, or 0 if screen
+/// is too small (under 160x220).
+@export("blood_cfg_layout")
+pub fn cfg_layout(screen_w: u32, screen_h: u32, row_count: u32, max_rows: u32,
+                  mut out: [i32]) -> u32 {
+    if out.len() < 11u64 || screen_w < 160u32 || screen_h < 220u32 { return 0u32 }
+    let margin: i64 = 24
+    let pref_w: i64 = 720
+    let header: i64 = 64
+    let row_h: i64 = 36
+    let footer: i64 = 32
+    let sw = screen_w.to_i64()
+    let sh = screen_h.to_i64()
+    let avail_w = sw - 2 * margin
+    let avail_h = sh - 2 * margin
+    let card_w = if avail_w < pref_w { avail_w } else { pref_w }
+    let fit_rows = (avail_h - header - footer) / row_h
+    let max_display = std.num.min(max_rows.to_i64(), fit_rows)
+    let visible = std.num.min(row_count.to_i64(), max_display)
+    let shown_rows = if visible < 1 { 1 } else { visible }
+    let card_h = header + shown_rows * row_h + footer
+    let card_x = (sw - card_w) / 2
+    let card_y = (sh - card_h) / 2
+    let inset = std.num.min(18, card_w / 4)
+    let list_x = card_x + inset
+    let list_w = card_w - 2 * inset
+    out[0] = card_x.to_i32()
+    out[1] = card_y.to_i32()
+    out[2] = card_w.to_i32()
+    out[3] = card_h.to_i32()
+    out[4] = list_x.to_i32()
+    out[5] = (card_y + header).to_i32()
+    out[6] = list_w.to_i32()
+    out[7] = row_h.to_i32()
+    out[8] = visible.to_i32()
+    out[9] = header.to_i32()
+    out[10] = footer.to_i32()
+    visible.to_u32()
+}
+
+test "Lua quoting escapes special bytes and detects small buffers" {
+    let out: [u8; 64] = [0u8; 64]
+    let n = cfg_lua_quote(b"a\"b\\c\nd\te\x01", mut out)
+    assert n == 19
+    assert out[0] == 34u8 && out[1] == 97u8 && out[2] == 92u8 && out[3] == 34u8
+    assert out[4] == 98u8 && out[5] == 92u8 && out[6] == 92u8
+    assert out[7] == 99u8 && out[8] == 92u8 && out[9] == 110u8 && out[10] == 100u8
+    assert out[11] == 92u8 && out[12] == 116u8 && out[13] == 101u8
+    assert out[14] == 92u8 && out[15] == 48u8 && out[16] == 48u8 && out[17] == 49u8
+    assert out[18] == 34u8
+    assert cfg_lua_quote(b"abc", mut out) == 5
+    assert out[0] == 34u8 && out[4] == 34u8
+    let tiny: [u8; 3] = [0u8; 3]
+    assert cfg_lua_quote(b"ab", mut tiny) == -1
+}
+
+test "integer parsing trims and rejects garbage, signs and overflow" {
+    let out: [i32; 1] = [0; 1]
+    assert cfg_int_parse(b" 42 ", mut out) && out[0] == 42
+    assert cfg_int_parse(b"-7", mut out) && out[0] == -7
+    assert cfg_int_parse(b"+8", mut out) && out[0] == 8
+    assert cfg_int_parse(b"0", mut out) && out[0] == 0
+    assert !cfg_int_parse(b"", mut out)
+    assert !cfg_int_parse(b"  ", mut out)
+    assert !cfg_int_parse(b"12x", mut out)
+    assert !cfg_int_parse(b"-", mut out)
+    assert !cfg_int_parse(b"1000000001", mut out)
+    assert cfg_int_parse(b"1000000000", mut out) && out[0] == 1000000000
+}
+
+test "colour validator accepts 6 and 8 hex digits only" {
+    assert cfg_color_valid(b"#000000")
+    assert cfg_color_valid(b"#ffAA09")
+    assert cfg_color_valid(b"#80112233")
+    assert !cfg_color_valid(b"000000")
+    assert !cfg_color_valid(b"#00000")
+    assert !cfg_color_valid(b"#0000000")
+    assert !cfg_color_valid(b"#gg0000")
+    assert !cfg_color_valid(b"")
+}
+
+test "choice cycling wraps in both directions and handles unknown values" {
+    let choices = b"mastercolumnsrows"
+    let offsets: [u32; 3] = [0u32, 6u32, 13u32]
+    let lengths: [u32; 3] = [6u32, 7u32, 4u32]
+    let out: [u8; 16] = [0u8; 16]
+    let n = cfg_cycle(b"master", choices, offsets, lengths, 3u32, 1i32, mut out)
+    assert n == 7 && out[0] == 99u8 && out[2] == 108u8 && out[6] == 115u8
+    let n2 = cfg_cycle(b"columns", choices, offsets, lengths, 3u32, -1i32, mut out)
+    assert n2 == 6 && out[0] == 109u8
+    let n3 = cfg_cycle(b"rows", choices, offsets, lengths, 3u32, 1i32, mut out)
+    assert n3 == 6 && out[0] == 109u8
+    let n4 = cfg_cycle(b"unknown", choices, offsets, lengths, 3u32, -1i32, mut out)
+    assert n4 == 4 && out[0] == 114u8
+    let n5 = cfg_cycle(b"master", choices, offsets, lengths, 3u32, -1i32, mut out)
+    assert n5 == 4 && out[0] == 114u8
+    let tiny: [u8; 2] = [0u8; 2]
+    assert cfg_cycle(b"master", choices, offsets, lengths, 3u32, 1i32, mut tiny) == -1
+    assert cfg_cycle(b"master", choices, offsets, lengths, 0u32, 1i32, mut out) == -1
+    assert cfg_cycle(b"master", choices, offsets, lengths, 3u32, 1i32, mut out) == 7
+    let bad_off: [u32; 3] = [0u32, 99u32, 13u32]
+    assert cfg_cycle(b"master", choices, bad_off, lengths, 3u32, 1i32, mut out) == -1
+}
+
+test "scroll keeps the selected row visible" {
+    assert cfg_scroll(0u32, 0u32, 5u32, 10u32) == 0
+    assert cfg_scroll(5u32, 0u32, 5u32, 10u32) == 1
+    assert cfg_scroll(9u32, 1u32, 5u32, 10u32) == 5
+    assert cfg_scroll(2u32, 5u32, 5u32, 10u32) == 2
+    assert cfg_scroll(3u32, 0u32, 10u32, 10u32) == 0
+    assert cfg_scroll(0u32, 4u32, 0u32, 10u32) == 0
+    assert cfg_scroll(0u32, 4u32, 5u32, 0u32) == 0
+}
+
+test "config card layout keeps rows inside the screen" (seed: u64) {
+    let state = seed + 61
+    let out: [i32; 11] = [0; 11]
+    for round in 0..80 {
+        let (s1, wv) = (state, state >> 33)
+        state = s1.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let (s2, hv) = (state, state >> 33)
+        state = s2.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let (s3, rv) = (state, state >> 33)
+        state = s3.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let sw = 160u32 + (wv % 3000u64).to_u32()
+        let sh = 220u32 + (hv % 2000u64).to_u32()
+        let rows = (rv % 100u64).to_u32()
+        let visible = cfg_layout(sw, sh, rows, 12u32, mut out)
+        assert visible <= 12u32 && visible <= rows
+        assert out[2] > 0 && out[3] > 0
+        assert out[0] >= 0 && out[1] >= 0
+        assert out[0].to_i64() + out[2].to_i64() <= sw.to_i64()
+        assert out[1].to_i64() + out[3].to_i64() <= sh.to_i64()
+        assert out[4] >= out[0] && out[6] > 0
+        assert out[4] + out[6] <= out[0] + out[2]
+        assert out[7] > 0
+        let shown = if visible < 1 { 1 } else { visible }
+        assert out[5] >= out[1] && out[5].to_i64() + shown.to_i64() * out[7].to_i64() <=
+               out[1].to_i64() + out[3].to_i64()
+        assert out[8] == visible.to_i32()
+    }
+    let small: [i32; 11] = [0; 11]
+    assert cfg_layout(159, 400, 5, 12, mut small) == 0
+    assert cfg_layout(400, 219, 5, 12, mut small) == 0
+    assert cfg_layout(1920, 1080, 0, 12, mut out) == 0
+    assert out[8] == 0
+}

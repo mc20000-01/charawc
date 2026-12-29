@@ -1,0 +1,142 @@
+/// Property tests for the Blood tiling geometry port.
+namespace chara_blood
+
+priv fn lcg(seed: u64) -> (u64, u64) {
+    let next = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (next, next >> 33)
+}
+
+priv fn make_ws(layout: i32, seed: u64) -> (TileWs, u64) {
+    let (s1, a) = lcg(seed)
+    let (s2, b) = lcg(s1)
+    let (s3, c) = lcg(s2)
+    let ws = TileWs {
+        layout: layout,
+        master_side: (a % 4).to_i32(),
+        master_ratio: 0.1 + (b % 80).to_f64() / 100.0,
+        master_count: 1 + (c % 4).to_u32(),
+        column_ratio: 0.5,
+        scroll: 0,
+        scroll_return: 0,
+    }
+    (ws, s3)
+}
+
+priv fn overlaps(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.width.to_i32() && b.x < a.x + a.width.to_i32() &&
+    a.y < b.y + b.height.to_i32() && b.y < a.y + a.height.to_i32()
+}
+
+test "partition invariants: exact area, no overlap, positive widths, no negative gaps" (seed: u64) {
+    let (state, _) = lcg(seed + 17)
+    for round in 0..60 {
+        let (s1, rv) = lcg(state)
+        state = s1
+        let layout = (rv % 4).to_i32() // master, columns, rows, grid
+        let (s2, av) = lcg(state)
+        state = s2
+        let (s3, bv) = lcg(state)
+        state = s3
+        let (s4, nv) = lcg(state)
+        state = s4
+        let (s5, gv) = lcg(state)
+        state = s5
+        let (s6, ov) = lcg(state)
+        state = s6
+        let (s7, mv) = lcg(state)
+        state = s7
+
+        let area = Rect {
+            x: (av % 200).to_i32() - 100,
+            y: (bv % 200).to_i32() - 100,
+            width: 200 + (nv % 1800).to_u32(),
+            height: 200 + (gv % 1000).to_u32(),
+        }
+        let outer = (ov % 15).to_i32()
+        let inner = (mv % 12).to_i32()
+        let n = 1 + (state % 24).to_u32()
+        state = lcg(state).0
+        let (ws, _) = make_ws(layout, state)
+        state = lcg(state).0
+
+        let items: [TileItem; 256] = [TileItem {
+            main: 1.0, cross: 1.0, min_width: 0, min_height: 0,
+            rect: Rect { x: 0, y: 0, width: 0, height: 0 },
+        }; 256]
+        var_apply(mut items, n)
+
+        arrange([ws], mut items, n, area, inner, outer)
+
+        let expected = shrink(area, outer)
+        let total_area: i64 = 0
+        let x0 = std.i32.MAX
+        let y0 = std.i32.MAX
+        let x1 = std.i32.MIN
+        let y1 = std.i32.MIN
+        for i in 0..n.to_u64() {
+            let r = items[i].rect
+            assert r.width > 0 && r.height > 0
+            assert r.x >= expected.x && r.y >= expected.y
+            assert r.x + r.width.to_i32() <= expected.x + expected.width.to_i32()
+            assert r.y + r.height.to_i32() <= expected.y + expected.height.to_i32()
+            total_area += r.width.to_i64() * r.height.to_i64()
+            x0 = std.num.min(x0, r.x)
+            y0 = std.num.min(y0, r.y)
+            x1 = std.num.max(x1, r.x + r.width.to_i32())
+            y1 = std.num.max(y1, r.y + r.height.to_i32())
+            for j in 0..i {
+                assert !overlaps(r, items[j].rect)
+            }
+        }
+        if n > 1 {
+            assert x0 == expected.x && y0 == expected.y
+            assert x1 == expected.x + expected.width.to_i32()
+            assert y1 == expected.y + expected.height.to_i32()
+        }
+        // With no gaps the disjoint cells must cover the inner area exactly.
+        if inner == 0 {
+            assert total_area == expected.width.to_i64() * expected.height.to_i64()
+        }
+    }
+}
+
+/// Give each item a distinct weight so split rounding is exercised.
+priv fn var_apply(mut items: [TileItem; 256], n: u32) {
+    for i in 0..n.to_u64() {
+        items[i].main = 0.4 + (i % 11).to_f64() / 3.0
+        items[i].cross = 0.3 + (i % 7).to_f64() / 4.0
+    }
+}
+
+test "scrolling columns stay positive with no negative gaps" (seed: u64) {
+    let state = seed + 991
+    for round in 0..40 {
+        let (s1, av) = lcg(state)
+        state = s1
+        let (s2, nv) = lcg(state)
+        state = s2
+        let (s3, gv) = lcg(state)
+        state = s3
+        let area = Rect { x: 0, y: 0, width: 200 + (av % 1600).to_u32(), height: 600 }
+        let inner = (gv % 20).to_i32()
+        let n = 1 + (nv % 24).to_u32()
+        let ws = TileWs {
+            layout: 5, master_side: 0, master_ratio: 0.5, master_count: 1,
+            column_ratio: 0.5, scroll: 0, scroll_return: 0,
+        }
+        let items: [TileItem; 256] = [TileItem {
+            main: 1.0, cross: 1.0, min_width: 0, min_height: 0,
+            rect: Rect { x: 0, y: 0, width: 0, height: 0 },
+        }; 256]
+        var_apply(mut items, n)
+        arrange([ws], mut items, n, area, inner, 0)
+        for i in 0..n.to_u64() {
+            let r = items[i].rect
+            assert r.width > 0 && r.height == area.height
+            if i > 0 {
+                let prev = items[i - 1].rect
+                assert r.x >= prev.x + prev.width.to_i32() + inner
+            }
+        }
+    }
+}
