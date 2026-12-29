@@ -3,6 +3,10 @@
 /temp/
 /.ci-tools/
 /src/charabar/build/
+/.opencode/
+/__pycache__/
+*.pyc
+/generated-theme/
 
 # Executables and build stamps
 /src/charabar/charabar
