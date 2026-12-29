@@ -123,8 +123,9 @@ test/session_test: test/session_test.c src/session.c $(HDR) $(BLOOD_LIB) Makefil
 # The PAM conversation is a standalone unit, so its replies can be checked
 # without a screen, a compositor or a real PAM stack.
 test/login_pam_test: test/login_pam_test.c $(PAM_SRC) include/login_pam.h $(BLOOD_LIB) Makefile
-	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ test/login_pam_test.c \
-	  $(PAM_SRC) $(LDLIBS)
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) \
+	  -Wl,-rpath,$(shell $(PKG_CONFIG) --variable=libdir swc) \
+	  -o $@ test/login_pam_test.c $(PAM_SRC) $(LDLIBS)
 
 $(BLOOD_LIB): $(wildcard $(BLOOD_DIR)/src/*.blood) $(BLOOD_DIR)/package.blood Makefile
 	cd $(BLOOD_DIR) && $(BLOOD_CMD) build chara_blood.main --release --emit staticlib --emit-header chara_blood.h -o libchara_blood.a
