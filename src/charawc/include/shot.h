@@ -7,10 +7,10 @@
 struct screen;
 
 /* Built-in screenshot. Full captures the active monitor. Region asks for a
- * two-click selection and writes once the second click lands. */
-bool chara_shot_full(char *path, size_t size);
+ * two-click selection. Both show an action menu for copy, save and file drag. */
+bool chara_shot_full(void);
 bool chara_shot_region_begin(void);
-bool chara_shot_region_active(void);
+bool chara_shot_active(void);
 bool chara_shot_on_screen(const struct screen *screen);
 void chara_shot_finish(void);
 

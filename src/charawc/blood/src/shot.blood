@@ -59,6 +59,77 @@ pub fn shot_crop(src_w: u32, src_h: u32, x1: i32, y1: i32, x2: i32, y2: i32,
     true
 }
 
+/// Lay out the post-capture action card. out receives:
+/// card_x, card_y, card_w, card_h, list_x, list_y, list_w, row_h,
+/// visible_rows, header_h, footer_h. Returns visible_rows, or 0 if screen
+/// is too small (under 160x200).
+@export("blood_shot_menu_layout")
+pub fn shot_menu_layout(screen_w: u32, screen_h: u32, row_count: u32,
+                        max_rows: u32, mut out: [i32]) -> u32 {
+    if out.len() < 11u64 || screen_w < 160u32 || screen_h < 200u32 { return 0u32 }
+    let margin: i64 = 24
+    let pref_w: i64 = 620
+    let header: i64 = 68
+    let row_h: i64 = 44
+    let footer: i64 = 38
+    let sw = screen_w.to_i64()
+    let sh = screen_h.to_i64()
+    let avail_w = sw - 2 * margin
+    let avail_h = sh - 2 * margin
+    let card_w = if avail_w < pref_w { avail_w } else { pref_w }
+    let fit_rows = (avail_h - header - footer) / row_h
+    let max_display = std.num.min(max_rows.to_i64(), fit_rows)
+    let visible = std.num.min(row_count.to_i64(), max_display)
+    let shown_rows = if visible < 1 { 1 } else { visible }
+    let card_h = header + shown_rows * row_h + footer
+    let card_x = (sw - card_w) / 2
+    let card_y = (sh - card_h) / 2
+    let inset = std.num.min(18, card_w / 4)
+    let list_x = card_x + inset
+    let list_w = card_w - 2 * inset
+    out[0] = card_x.to_i32()
+    out[1] = card_y.to_i32()
+    out[2] = card_w.to_i32()
+    out[3] = card_h.to_i32()
+    out[4] = list_x.to_i32()
+    out[5] = (card_y + header).to_i32()
+    out[6] = list_w.to_i32()
+    out[7] = row_h.to_i32()
+    out[8] = visible.to_i32()
+    out[9] = header.to_i32()
+    out[10] = footer.to_i32()
+    visible.to_u32()
+}
+
+test "screenshot action card stays inside the screen" (seed: u64) {
+    let state = seed + 91
+    let out: [i32; 11] = [0; 11]
+    for round in 0..80 {
+        let (s1, wv) = (state, state >> 33)
+        state = s1.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let (s2, hv) = (state, state >> 33)
+        state = s2.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let sw = 160u32 + (wv % 5000u64).to_u32()
+        let sh = 200u32 + (hv % 3000u64).to_u32()
+        let visible = shot_menu_layout(sw, sh, 7u32, 7u32, mut out)
+        assert visible >= 1u32 && visible <= 7u32
+        assert out[2] > 0 && out[3] > 0
+        assert out[0] >= 0 && out[1] >= 0
+        assert out[0].to_i64() + out[2].to_i64() <= sw.to_i64()
+        assert out[1].to_i64() + out[3].to_i64() <= sh.to_i64()
+        assert out[4] >= out[0] && out[6] > 0
+        assert out[4] + out[6] <= out[0] + out[2]
+        assert out[7] > 0
+        assert out[5] >= out[1]
+        assert out[5].to_i64() + visible.to_i64() * out[7].to_i64() <=
+               out[1].to_i64() + out[3].to_i64()
+        assert out[8] == visible.to_i32()
+    }
+    let small: [i32; 11] = [0; 11]
+    assert shot_menu_layout(159, 400, 7, 7, mut small) == 0u32
+    assert shot_menu_layout(400, 199, 7, 7, mut small) == 0u32
+}
+
 test "screenshot names are fixed width and reject invalid dates" (seed: u64) {
     let out: [u8; 32] = [0u8; 32]
     let n = shot_name(2026, 12, 28, 16, 5, 9, mut out)

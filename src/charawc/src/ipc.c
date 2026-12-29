@@ -289,7 +289,7 @@ chara_ipc_dispatch(const struct command *cmd, int argc, char **argv)
 	if (cmd->command != cmd_menu && cmd->command < cmd_get_geometry &&
 	    chara_menu_active()) chara_menu_cancel();
 	if (cmd->command != cmd_scrshot_region && cmd->command < cmd_get_geometry &&
-	    chara_shot_region_active()) chara_shot_finish();
+	    chara_shot_active()) chara_shot_finish();
 	if (cmd->command != cmd_cfg && cmd->command < cmd_get_geometry &&
 	    chara_cfg_active()) chara_cfg_cancel();
 
@@ -467,12 +467,10 @@ chara_ipc_dispatch(const struct command *cmd, int argc, char **argv)
 		return ok("");
 	case cmd_overview:
 		return chara_overview_toggle() ? ok("") : fail("overview unavailable or no matching windows");
-	case cmd_scrshot: {
-		char path[PATH_MAX];
-		if (!chara_shot_full(path, sizeof(path)))
+	case cmd_scrshot:
+		if (!chara_shot_full())
 			return fail("screenshot failed");
-		return ok("%s", path);
-	}
+		return ok("choose copy, save or drag");
 	case cmd_scrshot_region:
 		if (!chara_shot_region_begin())
 			return fail("region screenshot unavailable");

@@ -23,6 +23,8 @@ A small Wayland compositor for Linux, built on
   cannot reconnect are started again. Each VSCode window is relaunched in a
   window of its own. See [CONFIG.md](CONFIG.md#restarting-after-an-update)
   for what is restored and what cannot be.
+- Screenshots open an action menu with copy, save, copy and save, mouse drag,
+  and combinations of those actions, using Lucide icons.
 - `charactl`, a control client that drives the running session from the shell.
 - `charabar`, a status bar configured through the same configuration file.
 - Monitors can be plugged in and out while running, and listed, turned on or
@@ -75,7 +77,7 @@ Libraries:
 ```
 wayland  pixman  libxkbcommon  libdrm  libinput  libudev
 libgbm  libEGL  libGLESv2  libXcursor  libX11  fontconfig  freetype
-cairo  pangocairo  libpam  libsystemd  lua >= 5.2
+cairo  pangocairo  librsvg  libpam  libsystemd  lua >= 5.2
 ```
 
 On Void Linux:
@@ -85,7 +87,7 @@ xbps-install base-devel meson ninja pkg-config wayland-devel \
     wayland-protocols pixman-devel libxkbcommon-devel libdrm-devel \
     libinput-devel eudev-libudev-devel libgbm-devel libglvnd-devel \
     libXcursor-devel libX11-devel fontconfig-devel freetype-devel cairo-devel \
-    pango-devel linux-pam-devel systemd-devel lua52-devel
+    pango-devel librsvg-devel linux-pam-devel systemd-devel lua52-devel
 ```
 
 At runtime charaWC also needs `elogind` or `systemd` to provide
@@ -142,7 +144,8 @@ TTY=/dev/tty3 ./run.sh
 
 The configuration is checked before the VT switches, so a mistake in
 `config.lua` never leaves you on a blank console. Logs are written to
-`~/.config/charawc/log/`.
+`~/.config/charawc/log/`. Both `./run.sh` and `./install.sh` rebuild first,
+so they always use the latest sources; set `CHARAWC_NO_BUILD=1` to skip that.
 
 A first run writes a starter `~/.config/charawc/config.lua`. To generate one
 for this machine instead -- connected monitors placed left to right, and an

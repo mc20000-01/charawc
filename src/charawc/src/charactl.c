@@ -54,8 +54,9 @@ usage(FILE *out, const char *name)
 	    "  %s config\n\n"
 	    "snapshot records the running windows and client command lines for a\n"
 	    "restart; it only reads from the compositor.\n\n"
-	    "scrshot saves the active monitor to ~/Pictures/Screenshots.\n"
-	    "scrshot_region lets you click two corners. menu opens the app launcher.\n"
+	    "scrshot captures the active monitor and opens the action menu.\n"
+	    "scrshot_region lets you click two corners, then opens the action menu.\n"
+	    "menu opens the app launcher.\n"
 	    "config opens the built-in configuration editor.\n\n"
 	    "See CONFIG.md for the full command list.\n",
 	    name, name, name, name, name, name, name, name, name, name);
