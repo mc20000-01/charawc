@@ -35,6 +35,14 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
 	exit 0
 fi
 
+# Always install from the latest sources, not from a stale build.
+if [ "${CHARAWC_NO_BUILD:-0}" != 1 ]; then
+	if ! env -u PKG_CONFIG_PATH -u LD_LIBRARY_PATH "$ROOT/build.sh"; then
+		echo "install.sh: build failed" >&2
+		exit 1
+	fi
+fi
+
 for binary in src/charawc/charawc src/charawc/charactl src/charabar/charabar src/charanotif/charanotif; do
 	if [ ! -x "$ROOT/$binary" ]; then
 		echo "install.sh: $binary is missing; run ./build.sh first" >&2

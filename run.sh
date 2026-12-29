@@ -22,6 +22,15 @@ mkdir -p -- "$LOGDIR"
 	printf ' ===\n'
 } > "$LOG"
 
+# Rebuild first so run.sh always launches the latest sources.
+if [ "${CHARAWC_NO_BUILD:-0}" != 1 ]; then
+	if ! env -u PKG_CONFIG_PATH -u LD_LIBRARY_PATH "$ROOT/build.sh" >>"$LOG" 2>&1; then
+		tail -n 40 "$LOG" >&2
+		echo "run.sh: build failed; see $LOG" >&2
+		exit 1
+	fi
+fi
+
 CHARAWC=$ROOT/src/charawc/charawc
 # charaWC launches charabar and charanotif by name, so the build tree goes
 # on PATH. charanotif is built in its own directory, not beside charawc.
