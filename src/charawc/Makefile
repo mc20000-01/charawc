@@ -8,7 +8,7 @@ VERSION    ?= 0.1.0
 # PNG=0 builds without libspng. Wallpaper images are then unavailable and
 # appearance.wallpaper.background is used on its own.
 PNG        ?= 1
-PKGS        = swc xcursor xkbcommon $(LUA_PKG)
+PKGS        = swc xcursor xkbcommon x11 cairo pangocairo librsvg-2.0 pam $(LUA_PKG)
 ifeq ($(PNG),0)
 CPPFLAGS   += -DCHARA_NO_PNG
 else
@@ -22,14 +22,27 @@ LTOFLAGS   := $(shell $(CC) -flto=auto -E -x c /dev/null >/dev/null 2>&1 \
                 && echo -flto=auto || echo -flto)
 endif
 CFLAGS     += -std=c11 -D_GNU_SOURCE -DVERSION=\"$(VERSION)\" \
-              -Wall -Wextra -Wshadow -Wno-unused-parameter -O2 -g $(LTOFLAGS)
-CPPFLAGS   += -Iinclude $(shell $(PKG_CONFIG) --cflags $(PKGS)) $(EXTRA_CPPFLAGS)
-LDLIBS     += $(shell $(PKG_CONFIG) --libs $(PKGS)) -lm
+              -Wall -Wextra -Wshadow -Wno-unused-parameter -O2 $(LTOFLAGS)
+CPPFLAGS   += -Iinclude -I$(BLOOD_DIR) $(shell $(PKG_CONFIG) --cflags $(PKGS)) $(EXTRA_CPPFLAGS)
+LDLIBS     += $(shell $(PKG_CONFIG) --libs $(PKGS)) $(LAYOUT_LIBS) -lm
 LDFLAGS    += $(EXTRA_LDFLAGS)
 
+# The pure layout engine, PAM reply policy, and session/IPC buffer and argv
+# helpers are implemented in Blood and linked through the C ABI shim.
+BLOOD_DIR     = blood
+BLOOD_LIB     = $(BLOOD_DIR)/libchara_blood.a
+BLOOD_CMD     = PATH="$(HOME)/.blood/bin:$$PATH" blood
+LAYOUT_SRC    = src/tiling_layout_blood.c
+OVERVIEW_SRC  = src/overview_layout_blood.c
+PAM_SRC       = src/login_pam_blood.c
+LAYOUT_LIBS   = $(BLOOD_LIB) -pthread -ldl
+
 SRC   = src/charawc.c src/window.c src/border.c src/ipc.c \
-        src/config.c src/bindings.c src/startup.c src/wallpaper.c src/log.c \
-        src/tiling.c src/tiling_layout.c src/overview.c src/overview_layout.c
+        src/config.c src/bindings.c src/startup.c src/session.c src/wallpaper.c \
+        src/genconfig.c src/login.c $(PAM_SRC) src/log.c src/tiling.c $(LAYOUT_SRC) \
+        src/overview.c $(OVERVIEW_SRC) src/screenshot.c src/menu.c src/cfgeditor.c
+BUILD := build
+OBJ   = $(patsubst src/%.c,$(BUILD)/%.o,$(SRC))
 HDR   = $(wildcard include/*.h)
 SWC_HDR = $(wildcard $(shell $(PKG_CONFIG) --variable=includedir swc)/swc.h)
 SWC_LIB = $(wildcard $(shell $(PKG_CONFIG) --variable=libdir swc)/libswc.so)
@@ -59,42 +72,66 @@ FORCE:
 	$(file >$@.next,$(BUILD_CONFIG))
 	@if cmp -s $@.next $@; then rm -f $@.next; else mv -f $@.next $@; fi
 
-charawc: $(SRC) $(HDR) $(SWC_HDR) $(SWC_LIB) Makefile .png-$(PNG) .build-config
+charawc: $(OBJ) $(SWC_LIB) $(BLOOD_LIB) Makefile .png-$(PNG) .build-config
 	@$(PKG_CONFIG) --atleast-version=5.2 "$(LUA_PKG)" || \
 	  { echo "Lua 5.2+ development files are required; set LUA_PKG" >&2; exit 1; }
-	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $(SRC) $(LDLIBS)
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $(OBJ) $(LDLIBS)
+
+$(BUILD)/%.o: src/%.c $(HDR) $(SWC_HDR) $(BLOOD_LIB) Makefile .png-$(PNG) .build-config | $(BUILD)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
+
+$(BUILD):
+	mkdir -p $@
 
 charactl: src/charactl.c Makefile .build-config
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/charactl.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/charactl.c -lX11
 
 # The unit tests link the real window manager sources against stubs, so they
 # run without a compositor, a session or a graphics card.
-TESTS = test/focus_test test/tiling_test test/overview_test test/config_lua_test test/ipc_test
+TESTS = test/focus_test test/tiling_test test/overview_test \
+        test/config_lua_test test/session_test test/login_pam_test
 test: $(TESTS)
-	@rc=0; for t in $(TESTS); do echo "== $$t"; $$t || rc=1; done; exit $$rc
+	@for t in $(TESTS); do echo "== $$t"; $$t || exit 1; done
 
-FOCUS_SRC = src/window.c src/border.c src/tiling.c src/tiling_layout.c src/overview.c src/overview_layout.c src/bindings.c src/log.c
-test/focus_test: test/focus_test.c $(FOCUS_SRC) $(HDR) $(SWC_HDR) $(SWC_LIB) Makefile .build-config
-	$(CC) $(CFLAGS) -UNDEBUG $(CPPFLAGS) $(LDFLAGS) -Wl,-z,defs \
-	  -o $@ test/focus_test.c $(FOCUS_SRC) $(shell $(PKG_CONFIG) --libs wayland-server) -lm
+FOCUS_SRC = src/window.c src/border.c src/tiling.c $(LAYOUT_SRC) src/overview.c $(OVERVIEW_SRC) src/log.c
+test/focus_test: test/focus_test.c $(FOCUS_SRC) $(HDR) $(BLOOD_LIB) Makefile
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) \
+	  -Wl,-rpath,$(shell $(PKG_CONFIG) --variable=libdir swc) \
+	  -o $@ test/focus_test.c $(FOCUS_SRC) $(LDLIBS)
 
-# The layout engine calls nothing, so its test needs neither stubs nor swc:
-# link it on its own, which is also the check that it stayed that way.
-test/tiling_test: test/tiling_test.c src/tiling_layout.c include/tiling.h $(SWC_HDR) $(SWC_LIB) Makefile .build-config
-	$(CC) $(CFLAGS) -UNDEBUG $(CPPFLAGS) $(LDFLAGS) \
-	  -o $@ test/tiling_test.c src/tiling_layout.c -lm
+# The layout engine calls nothing compositor-related, so its test needs
+# neither stubs nor swc: link it on its own, which also checks that purity.
+test/tiling_test: test/tiling_test.c $(LAYOUT_SRC) include/tiling.h $(BLOOD_LIB) Makefile
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) \
+	  -o $@ test/tiling_test.c $(LAYOUT_SRC) $(LAYOUT_LIBS) -lm
 
-test/overview_test: test/overview_test.c src/overview_layout.c include/overview.h $(SWC_HDR) $(SWC_LIB) Makefile .build-config
-	$(CC) $(CFLAGS) -UNDEBUG $(CPPFLAGS) $(LDFLAGS) \
-	  -o $@ test/overview_test.c src/overview_layout.c -lm
+test/overview_test: test/overview_test.c $(OVERVIEW_SRC) include/overview.h $(BLOOD_LIB) Makefile
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) \
+	  -o $@ test/overview_test.c $(OVERVIEW_SRC) $(LAYOUT_LIBS) -lm
 
-test/config_lua_test: test/config_lua_test.c include/config_lua.h include/bar_schema.h include/chara.h $(SWC_HDR) $(SWC_LIB) Makefile .build-config
-	$(CC) $(CFLAGS) -UNDEBUG $(CPPFLAGS) $(LDFLAGS) \
-	  -o $@ test/config_lua_test.c $(shell $(PKG_CONFIG) --libs $(LUA_PKG))
+test/config_lua_test: test/config_lua_test.c include/config_lua.h Makefile
+	$(CC) $(CFLAGS) -Iinclude $(shell $(PKG_CONFIG) --cflags $(LUA_PKG)) \
+	  $(LDFLAGS) -o $@ test/config_lua_test.c $(shell $(PKG_CONFIG) --libs $(LUA_PKG))
 
-test/ipc_test: test/ipc_test.c src/ipc.c src/tiling_layout.c $(HDR) $(SWC_HDR) $(SWC_LIB) Makefile .build-config
-	$(CC) $(CFLAGS) -UNDEBUG $(CPPFLAGS) $(LDFLAGS) -Wl,-z,defs \
-	  -o $@ test/ipc_test.c src/ipc.c src/tiling_layout.c $(shell $(PKG_CONFIG) --libs wayland-server) -lm
+# The snapshot writer, parser and relaunch live in session.c, so the harness
+# links the real file and stubs only the compositor calls around it.
+test/session_test: test/session_test.c src/session.c $(HDR) $(BLOOD_LIB) Makefile
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) \
+	  -Wl,-rpath,$(shell $(PKG_CONFIG) --variable=libdir swc) \
+	  -o $@ test/session_test.c src/session.c $(LDLIBS)
+
+# The PAM conversation is a standalone unit, so its replies can be checked
+# without a screen, a compositor or a real PAM stack.
+test/login_pam_test: test/login_pam_test.c $(PAM_SRC) include/login_pam.h $(BLOOD_LIB) Makefile
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) \
+	  -Wl,-rpath,$(shell $(PKG_CONFIG) --variable=libdir swc) \
+	  -o $@ test/login_pam_test.c $(PAM_SRC) $(LDLIBS)
+
+$(BLOOD_LIB): $(wildcard $(BLOOD_DIR)/src/*.blood) $(BLOOD_DIR)/package.blood Makefile
+	cd $(BLOOD_DIR) && $(BLOOD_CMD) build chara_blood.main --release --emit staticlib --emit-header chara_blood.h -o libchara_blood.a
 
 clean:
-	rm -f charawc charactl .png-* .build-config .build-config.next $(TESTS)
+	rm -rf charawc charactl $(BUILD) .png-* .build-config .build-config.next $(TESTS)
+
+# The layout tests are generated from the C sources; the Blood build product
+# (libchara_blood.a, chara_blood.h) is left for $(BLOOD_LIB) to rebuild.

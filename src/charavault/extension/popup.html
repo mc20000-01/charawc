@@ -1,0 +1,137 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>charaVault</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    width: 360px;
+    min-height: 280px;
+    max-height: 580px;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 13px;
+    color: #1f2328;
+    background: #f6f8fb;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    background: #175ddc;
+    color: #fff;
+    padding: 10px 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  header img { width: 20px; height: 20px; }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; flex: 1; }
+  .header-btn { background: #0f7b3f; border: 1px solid #0b5c2e; color: #fff; border-radius: 4px; padding: 4px 8px; font-size: 12px; cursor: pointer; }
+  .header-btn:hover { background: #0b5c2e; }
+  #totp-add { background: #fff; border-bottom: 1px solid #dbe4f0; padding: 8px 12px; }
+  #totp-add input[type="text"] { width: 100%; padding: 6px 8px; border: 1px solid #c9d0d8; border-radius: 5px; font-size: 12px; outline: none; }
+  #totp-add input[type="text"]:focus { border-color: #175ddc; }
+  .totp-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+  #totp-msg { margin-top: 6px; font-size: 12px; color: #2a6b3f; line-height: 1.35; }
+  #totp-msg.error { color: #8a1c1c; }
+  #totp-cam { margin-top: 6px; }
+  #totp-video { width: 100%; max-height: 150px; background: #000; border-radius: 5px; display: block; margin-bottom: 5px; }
+  .search {
+    padding: 8px 12px;
+    background: #fff;
+    border-bottom: 1px solid #e1e5ea;
+  }
+  .search input {
+    width: 100%;
+    padding: 6px 8px;
+    border: 1px solid #c9d0d8;
+    border-radius: 5px;
+    font-size: 13px;
+    outline: none;
+  }
+  .search input:focus { border-color: #175ddc; }
+  #status {
+    padding: 6px 12px;
+    color: #5a636e;
+    background: #eef3fb;
+    border-bottom: 1px solid #dbe4f0;
+    font-size: 12px;
+    line-height: 1.35;
+  }
+  #status.error { color: #8a1c1c; background: #fdecec; border-bottom-color: #f5c2c2; }
+  #list { overflow-y: auto; flex: 1; }
+  .entry {
+    padding: 8px 12px;
+    border-bottom: 1px solid #e6eaef;
+    background: #fff;
+  }
+  .entry:hover { background: #f0f5ff; }
+  .entry .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .entry .sub { color: #5a636e; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
+  .entry .actions { margin-top: 6px; display: flex; gap: 6px; }
+  button {
+    border: 1px solid #c9d0d8;
+    background: #fff;
+    border-radius: 4px;
+    padding: 4px 8px;
+    font-size: 12px;
+    cursor: pointer;
+    color: #1f2328;
+  }
+  button:hover { background: #eef3fb; border-color: #175ddc; }
+  button.primary { background: #175ddc; border-color: #175ddc; color: #fff; }
+  button.primary:hover { background: #1249b3; }
+  .empty { padding: 18px 12px; color: #5a636e; text-align: center; }
+  footer {
+    border-top: 1px solid #e1e5ea;
+    background: #fff;
+    padding: 8px 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  footer label { display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+  footer .hint { margin-left: auto; color: #7a8490; font-size: 11px; }
+</style>
+</head>
+<body>
+  <header>
+    <img src="icons/icon48.png" alt="">
+    <h1>charaVault</h1>
+    <button id="open-totp" class="header-btn" title="Add an authenticator key from a string or QR code">+ Auth key</button>
+  </header>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search entries..." autocomplete="off">
+  </div>
+  <div id="status">Connecting to charaVault...</div>
+  <div id="totp-add" hidden>
+    <input id="totp-input" type="text" placeholder="otpauth://totp/... or base32 secret" autocomplete="off">
+    <div class="totp-actions">
+      <button id="totp-save" class="primary">Add key</button>
+      <button id="totp-file-btn">Upload QR image</button>
+      <button id="totp-cam-btn">Use camera</button>
+      <button id="totp-cancel">Cancel</button>
+    </div>
+    <input id="totp-file" type="file" accept="image/*" hidden>
+    <div id="totp-msg"></div>
+    <div id="totp-cam" hidden>
+      <video id="totp-video" playsinline muted></video>
+      <button id="totp-cam-stop">Stop camera</button>
+    </div>
+  </div>
+  <div id="list"></div>
+  <footer>
+    <label title="Answer WebAuthn requests as a fake USB security key">
+      <input id="proxy-toggle" type="checkbox" checked>
+      Fake security key
+    </label>
+    <span class="hint">USB passkey proxy</span>
+  </footer>
+  <script src="jsqr.js"></script>
+  <script src="totp.js"></script>
+  <script src="qr.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

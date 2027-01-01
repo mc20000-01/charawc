@@ -33,8 +33,13 @@ struct monitor_config {
 	struct wl_list link;
 	char *name;
 	int32_t x, y;
-	bool has_pos;
 	bool matched;
+};
+
+struct env_var {
+	struct wl_list link;
+	char *name;
+	char *value;
 };
 
 /* Where a newly tiled window lands in its workspace's order. */
@@ -55,6 +60,8 @@ struct tiling_config {
 	enum tile_side   master_side;
 	double   master_ratio;
 	unsigned master_count;
+	/* Share of the viewport a scrolling column of weight 1.0 takes. */
+	double   column_ratio;
 	int32_t  inner_gap, outer_gap;
 	bool     smart_gaps;      /* a workspace with one window gets none */
 	int32_t  resize_step;     /* pixels a keyboard resize moves a fence */
@@ -79,24 +86,44 @@ struct overview_config {
 	int32_t inner_gap, outer_gap;
 };
 
+struct input_config {
+	/* Wheel and touchpad speed as a share of libinput's own, so 0.5 is
+	 * half speed and 1.0 leaves it untouched. */
+	double scroll_factor;
+	/* Fingers a swipe needs; 0 turns gestures off. */
+	unsigned swipe_fingers;
+	/* Pixels a vertical swipe must travel to change workspace. */
+	int32_t swipe_threshold;
+};
+
+struct login_config {
+	/* Show the built-in prompt before anything is started. */
+	bool enabled;
+	/* PAM service in /etc/pam.d to authenticate against. */
+	char *pam_service;
+	char *prompt;
+};
+
 struct config {
 	struct values values;
 	struct decor *decoration;
-	struct wl_list bindings, rules, exec_once, exec, monitors;
+	struct wl_list bindings, rules, exec_once, exec, monitors, env;
 	char *cursor_theme;
 	int cursor_size;
 	struct wallpaper wallpaper;
 	struct bar_config bar;
 	struct tiling_config tiling;
 	struct overview_config overview;
+	struct input_config input;
+	struct login_config login;
 };
 
 /* config.c */
 bool chara_config_init(struct config *);
 bool chara_config_load(struct config *, const char *path);
-/* When is_startup is true, wallpaper decoding never reuses config.wallpaper;
- * reloads pass false to reuse an unchanged decoded wallpaper. */
-bool chara_config_load_ex(struct config *, const char *path, bool is_startup);
+/* Set the new environment, and unset anything the previous configuration
+ * added that this one no longer names. */
+void chara_config_apply_env(struct config *, struct config *previous);
 void chara_config_finish(struct config *);
 /* Hands src's contents to dst and leaves src empty. struct config embeds
  * intrusive wl_list heads, whose elements point back at the head's own
@@ -106,7 +133,11 @@ void chara_config_move(struct config *dst, struct config *src);
 bool chara_config_write_example(const char *path);
 bool chara_config_bindings(struct config *);
 void chara_config_start(struct config *);
+/* A restart leaves startup services running; do not start them twice. */
+void chara_config_skip_start(struct config *);
 char *chara_config_path(const char *filename);
+/* The configuration file the running compositor loaded. */
+const char *chara_config_current_path(void);
 
 /* overview.c: transient, output-only window selection. */
 bool chara_overview_active(void);
@@ -133,6 +164,10 @@ pid_t chara_spawn_process(char *const *, bool stop_on_exit);
 /* startup.c */
 void chara_startup_command_free(struct startup_command *);
 bool chara_startup_init(struct wl_event_loop *);
+bool chara_startup_save(const char *path);
+bool chara_startup_restore(struct config *, const char *path);
+void chara_startup_reap(void);
+bool chara_startup_has_pid(pid_t);
 void chara_startup_finish(void);
 void chara_startup_run(struct config *);
 void chara_child_exited(pid_t);
@@ -183,10 +218,18 @@ bool chara_tiling_promote(struct client *);
 bool chara_tiling_drop_at(struct client *, int32_t x, int32_t y);
 struct client *chara_tiling_at(int32_t x, int32_t y, struct swc_rectangle *cell);
 void chara_tiling_set_layout(struct screen *, uint8_t ws, enum tile_layout);
+/* Scrolling on, then back to the layout it replaced. */
+void chara_tiling_toggle_scrolling(struct screen *, uint8_t ws);
 void chara_tiling_cycle_layout(struct screen *, uint8_t ws, int direction);
 bool chara_tiling_master_count(struct screen *, uint8_t ws, int32_t delta);
 bool chara_tiling_master_ratio(struct screen *, uint8_t ws, int32_t percent);
 void chara_tiling_equalize(struct screen *, uint8_t ws);
+/* Scroll a scrolling workspace by pixels, as the wheel does. */
+void chara_tiling_scroll(struct screen *, int32_t pixels);
+/* Settle a scrolling workspace on the column nearest the middle of the view. */
+void chara_tiling_scroll_snap(struct screen *);
+/* Bring a window into view on a scrolling workspace. */
+void chara_tiling_reveal(const struct client *);
 struct tile_ws *chara_tiling_ws(struct screen *, uint8_t ws);
 unsigned chara_tiling_count(struct screen *, uint8_t ws);
 
@@ -205,6 +248,7 @@ void chara_apply_border(struct client *, bool focused);
 
 /* window.c */
 void chara_focus(struct client *);
+void chara_focus_hover(struct client *);
 void chara_forget_focus(const struct client *, const struct screen *keep);
 /* The window a monitor should focus: its remembered one when that is still
  * on its workspace, otherwise the first that is. */
@@ -212,6 +256,7 @@ struct client *chara_first_on(struct screen *);
 void chara_action_run(const struct action *);
 void chara_stop(void);
 void chara_request_reload(void);
+void chara_request_restart(void);
 void chara_minimize(struct client *);
 void chara_restore(struct client *);
 void chara_bring_up(struct client *); /* restore it or show its workspace */
@@ -230,6 +275,7 @@ struct client *chara_lookup(const char *selector);
 void chara_client_label(const struct client *, char *out, size_t size);
 void chara_sync_windows(void);
 void chara_ws_go_to(struct screen *, uint8_t);
+void chara_ws_go_to_quiet(struct screen *, uint8_t);
 void chara_ws_move_to(uint8_t, struct client *);
 void chara_focus_step(int direction);
 struct screen *chara_screen_at(int32_t x, int32_t y);

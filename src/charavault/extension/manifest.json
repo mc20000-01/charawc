@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "charaVault",
+  "version": "0.4.0",
+  "description": "charaVault password manager autofill and fake security key (WebAuthn proxy).",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxARhBe+1yUo+Sg5lFbAMMJQN52uahVN7ddDcS6ps3t66Zubj302DIE+lfvrjxiDRlGjuTDn80PvEHIeZ0esji5xCT1bQJiofi83YQ8yTtYqUsKrAf7WlLpMD8a7kpybQ2zF4cmWImEc0TlMPb74HuUIiBtETkItWXrgLxEFDtbQ59VFKuk6kYyEiAXy7D6qEUVSjuZ+SKF0ToqU9EwOWOP4ebbE49PZ3QOCzxbXBomI7AD7eiyxXW6onL48nFuMovrtZOeaBxx8/51IzNjiaXPYn6Gf/66D5UlF7x7WKIxzGW6zH3MJWLXOkRzqWlxfvep4Bd6FtepZ81wNI7iT4twIDAQAB",
+  "permissions": [
+    "nativeMessaging",
+    "webAuthenticationProxy",
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["jsqr.js", "totp.js", "qr.js", "content.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "charaVault",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

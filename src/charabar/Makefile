@@ -4,39 +4,20 @@ WAYLAND_SCANNER ?= wayland-scanner
 LUA_PKG ?= $(shell for p in lua5.4 lua-5.4 lua54 lua5.3 lua-5.3 lua53 lua5.2 lua-5.2 lua52 lua; do $(PKG_CONFIG) --atleast-version=5.2 $$p 2>/dev/null && { echo $$p; break; }; done)
 
 BUILD := build
-LAYER_XML ?= ../neuswc/protocol/wlr-layer-shell-unstable-v1.xml
-TOPLEVEL_XML ?= ../neuswc/protocol/wlr-foreign-toplevel-management-unstable-v1.xml
+LAYER_XML := ../neuswc/protocol/wlr-layer-shell-unstable-v1.xml
+TOPLEVEL_XML := ../neuswc/protocol/wlr-foreign-toplevel-management-unstable-v1.xml
 # Where the distribution keeps the shared protocol XML; asking pkg-config beats
 # assuming /usr/share.
-WL_PROTOCOLS := $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols 2>/dev/null)
-WORKSPACE_XML ?= $(WL_PROTOCOLS)/staging/ext-workspace/ext-workspace-v1.xml
+WL_PROTOCOLS := $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols)
+WORKSPACE_XML := $(WL_PROTOCOLS)/staging/ext-workspace/ext-workspace-v1.xml
 # charabar.c never speaks xdg-shell, but wlr-layer-shell's get_popup request
 # names xdg_popup, so the generated layer-shell code needs that interface.
-XDG_XML ?= $(WL_PROTOCOLS)/stable/xdg-shell/xdg-shell.xml
-
-ifneq ($(MAKECMDGOALS),clean)
-ifeq ($(strip $(WL_PROTOCOLS)),)
-$(if $(and $(wildcard $(WORKSPACE_XML)),$(wildcard $(XDG_XML))),,\
-  $(error wayland-protocols pkg-config package not found; install wayland-protocols or override WORKSPACE_XML and XDG_XML))
-endif
-ifeq ($(wildcard $(WORKSPACE_XML)),)
-$(error missing $(WORKSPACE_XML): wayland-protocols is missing staging/ext-workspace/ext-workspace-v1.xml or is too old; install a newer wayland-protocols or override WORKSPACE_XML)
-endif
-ifeq ($(wildcard $(XDG_XML)),)
-$(error missing $(XDG_XML): install wayland-protocols or override XDG_XML)
-endif
-ifeq ($(wildcard $(LAYER_XML)),)
-$(error missing $(LAYER_XML): initialize src/neuswc or override LAYER_XML)
-endif
-ifeq ($(wildcard $(TOPLEVEL_XML)),)
-$(error missing $(TOPLEVEL_XML): initialize src/neuswc or override TOPLEVEL_XML)
-endif
-endif
+XDG_XML := $(WL_PROTOCOLS)/stable/xdg-shell/xdg-shell.xml
 PROTOCOLS := layer-shell toplevel workspace xdg-shell
 GEN_HEADERS := $(addprefix $(BUILD)/,$(addsuffix .h,$(PROTOCOLS)))
 GEN_CODE := $(addprefix $(BUILD)/,$(addsuffix .c,$(PROTOCOLS)))
 
-CFLAGS += -std=c11 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Wshadow -Wpedantic
+CFLAGS += -std=c11 -D_GNU_SOURCE -O2 -Wall -Wextra -Wshadow -Wpedantic
 # ../charawc/include/bar_schema.h is the [bar] config schema charaWC's own
 # config.c validates against; charabar includes it rather than keeping its
 # own copy of the bounds and option lists.

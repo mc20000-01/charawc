@@ -3,7 +3,6 @@
 #include <fcntl.h>
 #include <glib.h>
 #include <ifaddrs.h>
-#include <limits.h>
 #include <linux/input-event-codes.h>
 #include <linux/memfd.h>
 #include <lua.h>
@@ -22,6 +21,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <sys/wait.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include <wayland-client.h>
 
@@ -32,7 +32,7 @@
 #include "workspace.h"
 
 #define MAX_MODULES 16
-#define INITIAL_HITS 128
+#define MAX_HITS 128
 #define MAX_WORKSPACE_GROUPS BAR_MAX_OUTPUTS
 #define MAX_WORKSPACES (MAX_WORKSPACE_GROUPS * BAR_WORKSPACES_COUNT_MAX)
 #define MAX_GROUP_OUTPUTS BAR_MAX_OUTPUTS
@@ -62,6 +62,10 @@ enum module_type {
 	MODULE_MEMORY,
 	MODULE_NETWORK,
 	MODULE_VOLUME,
+	MODULE_NOTIFICATIONS,
+	MODULE_BATTERY,
+	MODULE_BRIGHTNESS,
+	MODULE_SESSION,
 };
 
 struct bar_config {
@@ -79,8 +83,10 @@ struct bar_config {
 	char clock_format[BAR_CLOCK_FORMAT_SIZE], cpu_format[BAR_MODULE_FORMAT_SIZE], memory_format[BAR_MODULE_FORMAT_SIZE];
 	char network_online[BAR_MODULE_FORMAT_SIZE], network_offline[BAR_MODULE_FORMAT_SIZE];
 	char volume_format[BAR_MODULE_FORMAT_SIZE], volume_muted[BAR_MODULE_FORMAT_SIZE];
+	char battery_format[BAR_MODULE_FORMAT_SIZE], brightness_format[BAR_MODULE_FORMAT_SIZE];
+	char session_lock_cmd[256], session_logout_cmd[256], session_login_cmd[256];
 	unsigned clock_interval, cpu_interval, memory_interval, network_interval;
-	unsigned volume_interval;
+	unsigned volume_interval, battery_interval, brightness_interval;
 	/* Whether the config named a clock interval, as opposed to the default
 	 * standing in for one; see clock_resolution. */
 	bool clock_interval_set;
@@ -90,7 +96,7 @@ struct output;
 struct workspace;
 struct toplevel;
 
-enum hit_type { HIT_WORKSPACE, HIT_TOPLEVEL };
+enum hit_type { HIT_WORKSPACE, HIT_TOPLEVEL, HIT_NOTIFICATIONS, HIT_SESSION };
 struct hit {
 	enum hit_type type;
 	int x1, x2;
@@ -151,9 +157,8 @@ struct output {
 	/* The buffer holding the frame the compositor was last given, which is
 	 * what the next frame is compared against to find what changed. */
 	struct shm_buffer *committed;
-	struct hit *hits;
+	struct hit hits[MAX_HITS];
 	unsigned hit_count;
-	unsigned hit_capacity;
 	struct taskbar_layout taskbar;
 	struct measure measures[MEASURE_CACHE];
 	/* The numbered workspace on show, from output_active_workspace, read once
@@ -218,7 +223,7 @@ struct app {
 	struct toplevel *toplevels;
 	struct bar_config config;
 	char clock_text[TEXT_SIZE], cpu_text[128], memory_text[128], network_text[128];
-	char volume_text[128];
+	char volume_text[128], notif_text[64], battery_text[64], brightness_text[64], session_text[64];
 	bool volume_muted;
 	/* wpctl runs as a child whose pipe joins the main poll set; see
 	 * volume_start. -1 when no query is outstanding. */
@@ -247,11 +252,11 @@ static void config_defaults(struct bar_config *config)
 	config->height = 30;
 	config->padding = 10;
 	config->spacing = 14;
-	config->background = 0xff282828;
-	config->foreground = 0xffebdbb2;
-	config->accent = 0xfffabd2f;
-	config->muted = 0xffa89984;
-	strcpy(config->font, "MonaspiceRn Nerd Font Regular 10");
+	config->background = 0xff0c0c0e;
+	config->foreground = 0xffefe7f2;
+	config->accent = 0xffdfb7eb;
+	config->muted = 0xffbe97c6;
+	strcpy(config->font, "Sarasa Mono J Nerd Font 10");
 	config->modules[0][0] = MODULE_WORKSPACES;
 	config->modules[0][1] = MODULE_WINDOW;
 	config->module_count[0] = 2;
@@ -271,18 +276,25 @@ static void config_defaults(struct bar_config *config)
 	config->taskbar_scroll_step = 80;
 	strcpy(config->workspace_format, "%n");
 	strcpy(config->window_empty, "Desktop");
-	strcpy(config->clock_format, "%a %d %b  %H:%M");
+	strcpy(config->clock_format, "%a %d %b  %I:%M %p");
 	strcpy(config->cpu_format, "CPU %p%");
 	strcpy(config->memory_format, "RAM %p%");
 	strcpy(config->network_online, "%i");
 	strcpy(config->network_offline, "Offline");
 	strcpy(config->volume_format, "VOL %p%");
 	strcpy(config->volume_muted, "Muted");
+	strcpy(config->battery_format, "BAT %p%%");
+	strcpy(config->brightness_format, "BRI %p%%");
+	strcpy(config->session_lock_cmd, "charactl lock");
+	strcpy(config->session_logout_cmd, "charactl quit");
+	strcpy(config->session_login_cmd, "");
 	config->clock_interval = 1;
 	config->cpu_interval = 2;
 	config->memory_interval = 2;
 	config->network_interval = 2;
 	config->volume_interval = 0; /* zero: refresh on SIGUSR1 only */
+	config->battery_interval = 10;
+	config->brightness_interval = 2;
 }
 
 static uint32_t parse_color(const char *text, uint32_t fallback)
@@ -328,9 +340,6 @@ static void lua_string_field(lua_State *L, int index, const char *name,
 			fprintf(stderr, "charabar: %s must be UTF-8 and at most %zu bytes\n", name, size - 1);
 			config_invalid = true;
 		} else memcpy(out, text, length + 1);
-	} else {
-		fprintf(stderr, "charabar: %s: expected a string\n", name);
-		config_invalid = true;
 	}
 	lua_pop(L, 1);
 }
@@ -341,19 +350,10 @@ static unsigned lua_uint_field(lua_State *L, int index, const char *name,
 	unsigned result = fallback;
 	if (!lua_field(L, index, name))
 		return result;
-	bool valid = false;
-	if (lua_type(L, -1) == LUA_TNUMBER) {
-		lua_Number n = lua_tonumber(L, -1);
-		if (n >= min && n <= max && n == (unsigned)n) {
-			result = (unsigned)n;
-			valid = true;
-		}
-	}
-	if (!valid) {
-		fprintf(stderr, "charabar: %s: expected an integer from %u to %u\n",
-		        name, min, max);
-		config_invalid = true;
-	}
+	lua_Number n = lua_tonumber(L, -1);
+	if (lua_type(L, -1) == LUA_TNUMBER && n >= min && n <= max &&
+	    n == (unsigned)n)
+		result = (unsigned)n;
 	lua_pop(L, 1);
 	return result;
 }
@@ -365,26 +365,14 @@ static unsigned lua_enum_field(lua_State *L, int index, const char *name,
 	unsigned result = fallback;
 	if (!lua_field(L, index, name))
 		return result;
-	bool matched = false;
 	if (lua_type(L, -1) == LUA_TSTRING) {
-		size_t length;
-		const char *text = lua_tolstring(L, -1, &length);
-		if (!memchr(text, '\0', length)) {
-			for (unsigned i = 0; i < count; ++i)
-				if (!strcmp(text, names[i])) {
-					result = i;
-					matched = true;
-					break;
-				}
-		}
-		if (!matched)
-			fprintf(stderr, "charabar: %s: invalid value '%.*s'\n",
-			        name, (int)(length > 64 ? 64 : length), text);
-	} else {
-		fprintf(stderr, "charabar: %s: expected a string\n", name);
+		const char *text = lua_tostring(L, -1);
+		for (unsigned i = 0; i < count; ++i)
+			if (!strcmp(text, names[i])) {
+				result = i;
+				break;
+			}
 	}
-	if (!matched)
-		config_invalid = true;
 	lua_pop(L, 1);
 	return result;
 }
@@ -397,6 +385,7 @@ static enum module_type module_from_name(const char *name, bool *valid)
 	static const enum module_type types[] = {
 		MODULE_WORKSPACES, MODULE_WINDOW, MODULE_TASKBAR, MODULE_CLOCK,
 		MODULE_CPU, MODULE_MEMORY, MODULE_NETWORK, MODULE_VOLUME,
+		MODULE_NOTIFICATIONS, MODULE_BATTERY, MODULE_BRIGHTNESS, MODULE_SESSION,
 	};
 	_Static_assert(sizeof(types) / sizeof(*types) == BAR_OPTION_COUNT(bar_module_names),
 	               "bar_module_names and module_from_name types must match");
@@ -534,6 +523,7 @@ static bool config_load(const char *path, const char *settings, struct bar_confi
 	lua_pushcfunction(L, lua_getenv_only);
 	lua_setfield(L, -2, "getenv");
 	lua_setglobal(L, "os");
+	config_lua_open_palette(L, path);
 	size_t length = 0;
 	char *source = settings ? strdup(settings) : config_snapshot(path, &length);
 	if (settings) length = strlen(settings);
@@ -557,19 +547,19 @@ static bool config_load(const char *path, const char *settings, struct bar_confi
 		lua_close(L);
 		return false;
 	}
-	static const char *const positions[] = { "top", "bottom" };
-	static const char *const layers[] = { "top", "bottom" };
-	config->top = lua_enum_field(L, bar, "position", positions,
-		sizeof(positions) / sizeof(*positions), config->top ? 0 : 1) == 0;
-	config->top_layer = lua_enum_field(L, bar, "layer", layers,
-		sizeof(layers) / sizeof(*layers), config->top_layer ? 0 : 1) == 0;
+	if (lua_field(L, bar, "position")) {
+		if (lua_type(L, -1) == LUA_TSTRING)
+			config->top = strcmp(lua_tostring(L, -1), "bottom") != 0;
+		lua_pop(L, 1);
+	}
+	if (lua_field(L, bar, "layer")) {
+		if (lua_type(L, -1) == LUA_TSTRING)
+			config->top_layer = strcmp(lua_tostring(L, -1), "bottom") != 0;
+		lua_pop(L, 1);
+	}
 	if (lua_field(L, bar, "exclusive")) {
 		if (lua_isboolean(L, -1))
 			config->exclusive = lua_toboolean(L, -1);
-		else {
-			fprintf(stderr, "charabar: exclusive: expected true or false\n");
-			config_invalid = true;
-		}
 		lua_pop(L, 1);
 	}
 	config->height = lua_uint_field(L, bar, "height", config->height,
@@ -668,6 +658,30 @@ static bool config_load(const char *path, const char *settings, struct bar_confi
 		}
 		lua_pop(L, 1);
 	}
+	if (lua_field(L, bar, "battery")) {
+		if (lua_istable(L, -1)) {
+			lua_string_field(L, -1, "format", config->battery_format, sizeof(config->battery_format));
+			config->battery_interval = lua_uint_field(L, -1, "interval", config->battery_interval,
+				BAR_TIMED_INTERVAL_MIN, BAR_TIMED_INTERVAL_MAX);
+		}
+		lua_pop(L, 1);
+	}
+	if (lua_field(L, bar, "brightness")) {
+		if (lua_istable(L, -1)) {
+			lua_string_field(L, -1, "format", config->brightness_format, sizeof(config->brightness_format));
+			config->brightness_interval = lua_uint_field(L, -1, "interval", config->brightness_interval,
+				BAR_TIMED_INTERVAL_MIN, BAR_TIMED_INTERVAL_MAX);
+		}
+		lua_pop(L, 1);
+	}
+	if (lua_field(L, bar, "session")) {
+		if (lua_istable(L, -1)) {
+			lua_string_field(L, -1, "lock_command", config->session_lock_cmd, sizeof(config->session_lock_cmd));
+			lua_string_field(L, -1, "logout_command", config->session_logout_cmd, sizeof(config->session_logout_cmd));
+			lua_string_field(L, -1, "login_command", config->session_login_cmd, sizeof(config->session_login_cmd));
+		}
+		lua_pop(L, 1);
+	}
 	lua_close(L);
 	return !config_invalid;
 }
@@ -695,22 +709,12 @@ static void draw_pending(void)
 		draw_output(output);
 }
 
-static bool module_configured(enum module_type type)
+static bool module_enabled(enum module_type type)
 {
 	for (unsigned side = 0; side < 3; ++side)
 		for (unsigned i = 0; i < app.config.module_count[side]; ++i)
 			if (app.config.modules[side][i] == type) return true;
 	return false;
-}
-
-static bool module_enabled(enum module_type type)
-{
-	if (type == MODULE_WORKSPACES && !app.workspace_manager)
-		return false;
-	if ((type == MODULE_WINDOW || type == MODULE_TASKBAR) &&
-	    !app.toplevel_manager)
-		return false;
-	return module_configured(type);
 }
 
 /* Re-reads one module's text. Returns whether it reads differently. */
@@ -858,6 +862,72 @@ static void update_memory(void)
 	              app.config.memory_format, "%p", number);
 }
 
+
+static void update_battery(void)
+{
+	const char *base = "/sys/class/power_supply";
+	const char *names[] = {"BAT0","BAT1","BAT2",NULL};
+	char path[256], status[32] = "";
+	int cap = -1;
+	for (int i = 0; names[i]; ++i) {
+		FILE *f;
+		snprintf(path, sizeof(path), "%s/%s/capacity", base, names[i]);
+		f = fopen(path, "re");
+		if (!f) continue;
+		if (fscanf(f, "%d", &cap) != 1) { fclose(f); cap = -1; continue; }
+		fclose(f);
+		snprintf(path, sizeof(path), "%s/%s/status", base, names[i]);
+		f = fopen(path, "re");
+		if (f) { if (fscanf(f, "%31s", status) != 1) status[0] = 0; fclose(f); }
+		break;
+	}
+	if (cap < 0) {
+		snprintf(app.battery_text, sizeof(app.battery_text), "BAT N/A");
+		return;
+	}
+	char num[16], icon[8];
+	snprintf(num, sizeof(num), "%d", cap);
+	/* simple icon by level */
+	if (!strcmp(status, "Charging")) snprintf(icon, sizeof(icon), "");
+	else if (cap >= 90) snprintf(icon, sizeof(icon), "");
+	else if (cap >= 60) snprintf(icon, sizeof(icon), "");
+	else if (cap >= 40) snprintf(icon, sizeof(icon), "");
+	else if (cap >= 15) snprintf(icon, sizeof(icon), "");
+	else snprintf(icon, sizeof(icon), "");
+	{
+		char tmp[128];
+		replace_token(tmp, sizeof(tmp), app.config.battery_format, "%p", num);
+		replace_token(app.battery_text, sizeof(app.battery_text), tmp, "%i", icon);
+	}
+}
+
+static void update_brightness(void)
+{
+	const char *dirs[] = {"/sys/class/backlight/intel_backlight", "/sys/class/backlight/acpi_video0", NULL};
+	int cur = -1, max = -1;
+	for (int i = 0; dirs[i]; ++i) {
+		char path[256];
+		FILE *f;
+		snprintf(path, sizeof(path), "%s/brightness", dirs[i]);
+		f = fopen(path, "re");
+		if (!f) continue;
+		if (fscanf(f, "%d", &cur) != 1) { fclose(f); cur = -1; continue; }
+		fclose(f);
+		snprintf(path, sizeof(path), "%s/max_brightness", dirs[i]);
+		f = fopen(path, "re");
+		if (!f) { cur = -1; continue; }
+		if (fscanf(f, "%d", &max) != 1) { fclose(f); cur = -1; max = -1; continue; }
+		fclose(f);
+		break;
+	}
+	if (cur < 0 || max <= 0) {
+		snprintf(app.brightness_text, sizeof(app.brightness_text), "BRI N/A");
+		return;
+	}
+	char num[16];
+	snprintf(num, sizeof(num), "%d", (cur * 100 + max / 2) / max);
+	replace_token(app.brightness_text, sizeof(app.brightness_text), app.config.brightness_format, "%p", num);
+}
 static void update_network(void)
 {
 	struct ifaddrs *addresses = NULL;
@@ -1182,24 +1252,8 @@ static void limited_text(char *out, size_t out_size, const char *text,
 static void add_hit(struct output *output, enum hit_type type, int x1, int x2,
 		void *object)
 {
-	if (output->hit_count >= output->hit_capacity) {
-		unsigned next = output->hit_capacity ?
-			(output->hit_capacity > UINT_MAX / 2 ? 0 : output->hit_capacity * 2) :
-			INITIAL_HITS;
-		size_t max_hits = SIZE_MAX / sizeof(*output->hits);
-		if (!next || (size_t)next > max_hits) {
-			fprintf(stderr, "charabar: click-target limit reached\n");
-			return;
-		}
-		struct hit *grown = realloc(output->hits,
-		                            (size_t)next * sizeof(*output->hits));
-		if (!grown) {
-			fprintf(stderr, "charabar: out of memory growing click targets\n");
-			return;
-		}
-		output->hits = grown;
-		output->hit_capacity = next;
-	}
+	if (output->hit_count >= MAX_HITS)
+		return;
 	struct hit *hit = &output->hits[output->hit_count++];
 	hit->type = type;
 	hit->x1 = x1;
@@ -1450,15 +1504,9 @@ static int render_module(enum module_type module, struct output *output,
 		cairo_t *cr, PangoLayout *layout, int x, bool draw)
 {
 	switch (module) {
-	case MODULE_WORKSPACES:
-		return app.workspace_manager ?
-			render_workspaces(output, cr, layout, x, draw) : 0;
-	case MODULE_WINDOW:
-		return app.toplevel_manager ?
-			render_window(output, cr, layout, x, draw) : 0;
-	case MODULE_TASKBAR:
-		return app.toplevel_manager ?
-			render_taskbar(output, cr, layout, x, draw) : 0;
+	case MODULE_WORKSPACES: return render_workspaces(output, cr, layout, x, draw);
+	case MODULE_WINDOW: return render_window(output, cr, layout, x, draw);
+	case MODULE_TASKBAR: return render_taskbar(output, cr, layout, x, draw);
 	case MODULE_CLOCK: return draw_text(output, cr, layout, app.clock_text, x, app.config.foreground, draw);
 	case MODULE_CPU: return draw_text(output, cr, layout, app.cpu_text, x, app.config.foreground, draw);
 	case MODULE_MEMORY: return draw_text(output, cr, layout, app.memory_text, x, app.config.foreground, draw);
@@ -1468,6 +1516,24 @@ static int render_module(enum module_type module, struct output *output,
 	case MODULE_VOLUME: return draw_text(output, cr, layout, app.volume_text, x,
 	                                     app.volume_muted ? app.config.muted : app.config.foreground,
 	                                     draw);
+	case MODULE_NOTIFICATIONS: {
+		const char *text = app.notif_text[0] ? app.notif_text : "N 0";
+		int width = draw_text(output, cr, layout, text, x, app.config.foreground, draw);
+		if (draw)
+			add_hit(output, HIT_NOTIFICATIONS, x, x + width, NULL);
+		return width;
+	}
+	case MODULE_BATTERY:
+		return draw_text(output, cr, layout, app.battery_text[0] ? app.battery_text : "BAT", x, app.config.foreground, draw);
+	case MODULE_BRIGHTNESS:
+		return draw_text(output, cr, layout, app.brightness_text[0] ? app.brightness_text : "BRI", x, app.config.foreground, draw);
+	case MODULE_SESSION: {
+		const char *text = app.session_text[0] ? app.session_text : "";
+		int width = draw_text(output, cr, layout, text, x, app.config.accent, draw);
+		if (draw)
+			add_hit(output, HIT_SESSION, x, x + width, NULL);
+		return width;
+	}
 	}
 	return 0;
 }
@@ -2369,6 +2435,8 @@ static const struct zwlr_foreign_toplevel_manager_v1_listener toplevel_manager_l
 	.finished = toplevel_manager_finished,
 };
 
+static void notif_send(const char *msg);
+static void session_menu(void);
 static void pointer_enter(void *data, struct wl_pointer *pointer,
 		uint32_t serial, struct wl_surface *surface, wl_fixed_t sx, wl_fixed_t sy)
 {
@@ -2407,6 +2475,12 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
 		     EXT_WORKSPACE_HANDLE_V1_WORKSPACE_CAPABILITIES_ACTIVATE)) {
 			ext_workspace_handle_v1_activate(hit->workspace->proxy);
 			ext_workspace_manager_v1_commit(app.workspace_manager);
+		} else if (hit->type == HIT_NOTIFICATIONS && button == BTN_LEFT) {
+			notif_send("toggle-center");
+		} else if (hit->type == HIT_NOTIFICATIONS && button == BTN_RIGHT) {
+			notif_send("dismiss-all");
+		} else if (hit->type == HIT_SESSION && button == BTN_LEFT) {
+			session_menu();
 		} else if (hit->type == HIT_TOPLEVEL && hit->toplevel->proxy) {
 			if (button == BTN_LEFT) {
 				if (hit->toplevel->minimized)
@@ -2630,7 +2704,6 @@ static void destroy_output(struct output *output)
 		else
 			wl_output_destroy(output->proxy);
 	}
-	free(output->hits);
 	free(output);
 }
 
@@ -2682,16 +2755,18 @@ static void handle_signal(int signal_number)
  * worst; refresh_module notices the jump on the next wakeup either way.
  */
 static int next_timeout_ms(time_t now, time_t last_cpu, time_t last_memory,
-		time_t last_network, time_t last_volume)
+		time_t last_network, time_t last_volume, time_t last_battery, time_t last_brightness)
 {
 	const struct {
 		enum module_type type;
 		unsigned interval;
 		time_t last;
 	} timed[] = {
-		{ MODULE_CPU,     app.config.cpu_interval,     last_cpu },
-		{ MODULE_MEMORY,  app.config.memory_interval,  last_memory },
-		{ MODULE_NETWORK, app.config.network_interval, last_network },
+		{ MODULE_CPU,        app.config.cpu_interval,        last_cpu },
+		{ MODULE_MEMORY,     app.config.memory_interval,     last_memory },
+		{ MODULE_NETWORK,    app.config.network_interval,    last_network },
+		{ MODULE_BATTERY,    app.config.battery_interval,    last_battery },
+		{ MODULE_BRIGHTNESS, app.config.brightness_interval, last_brightness },
 	};
 	int64_t wait = 60000;
 
@@ -2787,6 +2862,192 @@ static char *default_config_path(void)
 	return path;
 }
 
+
+static const char *notif_state_path(void)
+{
+	static char path[256];
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+
+	if (runtime && *runtime)
+		snprintf(path, sizeof(path), "%s/charanotif.state", runtime);
+	else
+		snprintf(path, sizeof(path), "/tmp/charanotif-%d.state", (int)getuid());
+	return path;
+}
+
+static const char *notif_socket_path(void)
+{
+	static char path[108];
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+
+	if (runtime && *runtime)
+		snprintf(path, sizeof(path), "%s/charanotif.sock", runtime);
+	else
+		snprintf(path, sizeof(path), "/tmp/charanotif-%d.sock", (int)getuid());
+	return path;
+}
+
+/* The session menu runs detached from the bar so the bar never waits on rofi.
+ * The entries go to rofi on stdin and the chosen one comes back on stdout.
+ * Commands stay shell strings, like bar.session.* in the config; only the
+ * entries themselves are fixed here. "Login" appears only when a login
+ * command is configured, since a locked session is not a login. */
+static void session_menu(void)
+{
+	pid_t pid = fork();
+	if (pid != 0)
+		return;
+	setsid();
+	pid = fork();
+	if (pid != 0)
+		_exit(0);
+
+	int to_rofi[2], from_rofi[2];
+	if (pipe(to_rofi) != 0)
+		_exit(1);
+	if (pipe(from_rofi) != 0)
+		_exit(1);
+	pid_t rofi = fork();
+	if (rofi == 0) {
+		int null = open("/dev/null", O_RDWR);
+		if (null >= 0) {
+			dup2(null, STDERR_FILENO);
+			if (null > STDERR_FILENO && null != to_rofi[0] && null != to_rofi[1] &&
+			    null != from_rofi[0] && null != from_rofi[1])
+				close(null);
+		}
+		dup2(to_rofi[0], STDIN_FILENO);
+		dup2(from_rofi[1], STDOUT_FILENO);
+		if (to_rofi[0] != STDIN_FILENO) close(to_rofi[0]);
+		if (to_rofi[1] != STDIN_FILENO && to_rofi[1] != STDOUT_FILENO) close(to_rofi[1]);
+		if (from_rofi[0] != STDIN_FILENO && from_rofi[0] != STDOUT_FILENO) close(from_rofi[0]);
+		if (from_rofi[1] != STDOUT_FILENO) close(from_rofi[1]);
+		execlp("rofi", "rofi", "-dmenu", "-p", "Session", (char *)NULL);
+		_exit(127);
+	}
+	close(to_rofi[0]);
+	close(from_rofi[1]);
+
+	char menu[128];
+	int menu_len = snprintf(menu, sizeof(menu),
+	                        "Lock\n%sLogout\nRestart charaWC\nReload config\n",
+	                        app.config.session_login_cmd[0] ? "Login\n" : "");
+	if (menu_len > 0) {
+		size_t done = 0;
+		size_t total = (size_t)menu_len < sizeof(menu) ? (size_t)menu_len
+		                                               : sizeof(menu) - 1;
+		while (done < total) {
+			ssize_t written = write(to_rofi[1], menu + done, total - done);
+			if (written < 0) {
+				if (errno == EINTR) continue;
+				break;
+			}
+			if (!written) break;
+			done += (size_t)written;
+		}
+	}
+	close(to_rofi[1]);
+
+	char choice[64] = {0};
+	size_t len = 0;
+	ssize_t n;
+	while (len + 1 < sizeof(choice) &&
+	       (n = read(from_rofi[0], choice + len, sizeof(choice) - 1 - len)) > 0)
+		len += (size_t)n;
+	close(from_rofi[0]);
+	if (rofi > 0)
+		while (waitpid(rofi, NULL, 0) < 0 && errno == EINTR)
+			;
+	while (len > 0 && (choice[len - 1] == '\n' || choice[len - 1] == '\r'))
+		choice[--len] = '\0';
+
+	const char *cmd = NULL;
+	if (!strcmp(choice, "Lock"))
+		cmd = app.config.session_lock_cmd[0] ? app.config.session_lock_cmd
+		                                     : "charactl lock";
+	else if (!strcmp(choice, "Login"))
+		cmd = app.config.session_login_cmd[0] ? app.config.session_login_cmd
+		                                      : NULL;
+	else if (!strcmp(choice, "Logout"))
+		cmd = app.config.session_logout_cmd[0] ? app.config.session_logout_cmd
+		                                       : "charactl quit";
+	else if (!strcmp(choice, "Restart charaWC"))
+		cmd = "charactl restart";
+	else if (!strcmp(choice, "Reload config"))
+		cmd = "charactl reload";
+	if (!cmd)
+		_exit(0);
+	execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+	_exit(127);
+}
+
+static void notif_send(const char *msg)
+{
+	int fd;
+	struct sockaddr_un addr = { .sun_family = AF_UNIX };
+	const char *path = notif_socket_path();
+
+	fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0)
+		return;
+	if (snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path) >= (int)sizeof(addr.sun_path)) {
+		close(fd);
+		return;
+	}
+	sendto(fd, msg, strlen(msg), MSG_NOSIGNAL, (struct sockaddr *)&addr, sizeof(addr));
+	close(fd);
+}
+
+static bool update_notifications(void)
+{
+	static bool have_stat;
+	static struct stat cached;
+	struct stat st;
+	const char *path = notif_state_path();
+
+	/* Only read the state file when it changed; stat is cheap, open is not. */
+	if (stat(path, &st) != 0) {
+		if (!have_stat)
+			return false;
+		have_stat = false;
+		if (strcmp(app.notif_text, "N 0") == 0)
+			return false;
+		snprintf(app.notif_text, sizeof(app.notif_text), "N 0");
+		return true;
+	}
+	if (have_stat && st.st_dev == cached.st_dev &&
+	    st.st_ino == cached.st_ino && st.st_size == cached.st_size &&
+	    st.st_mtim.tv_sec == cached.st_mtim.tv_sec &&
+	    st.st_mtim.tv_nsec == cached.st_mtim.tv_nsec)
+		return false;
+	cached = st;
+	have_stat = true;
+
+	FILE *f = fopen(path, "re");
+	char line[256];
+	unsigned visible = 0, unseen = 0;
+	char next[64];
+
+	if (!f) {
+		snprintf(next, sizeof(next), "N 0");
+		goto done;
+	}
+	while (fgets(line, sizeof(line), f)) {
+		if (sscanf(line, "visible=%u", &visible) == 1) continue;
+		if (sscanf(line, "unseen=%u", &unseen) == 1) continue;
+	}
+	fclose(f);
+	if (unseen > 0)
+		snprintf(next, sizeof(next), "󰂚 %u", unseen);
+	else
+		snprintf(next, sizeof(next), "󰂛 %u", visible);
+done:
+	if (strcmp(next, app.notif_text) == 0)
+		return false;
+	snprintf(app.notif_text, sizeof(app.notif_text), "%s", next);
+	return true;
+}
+
 int main(int argc, char **argv)
 {
 	const char *config_path = NULL, *settings = NULL;
@@ -2815,6 +3076,7 @@ int main(int argc, char **argv)
 	signal(SIGINT, handle_signal);
 	signal(SIGTERM, handle_signal);
 	signal(SIGUSR1, handle_signal);
+	signal(SIGPIPE, SIG_IGN);
 	app.display = wl_display_connect(NULL);
 	if (!app.display) {
 		fprintf(stderr, "charabar: couldn't connect to Wayland display\n");
@@ -2826,15 +3088,10 @@ int main(int argc, char **argv)
 	    wl_display_roundtrip(app.display) < 0)
 		goto failed;
 	if (!app.compositor || !app.shm || !app.layer_shell || !app.seat ||
-	    !app.outputs) {
+	    !app.workspace_manager || !app.toplevel_manager || !app.outputs) {
 		fprintf(stderr, "charabar: compositor is missing a required desktop protocol\n");
 		goto failed;
 	}
-	if (!app.workspace_manager && module_configured(MODULE_WORKSPACES))
-		fprintf(stderr, "charabar: compositor does not advertise ext-workspace-v1; workspace module disabled\n");
-	if (!app.toplevel_manager &&
-	    (module_configured(MODULE_WINDOW) || module_configured(MODULE_TASKBAR)))
-		fprintf(stderr, "charabar: compositor does not advertise wlr-foreign-toplevel-management-v1; window/taskbar modules disabled\n");
 	/* An interval the config named is kept; otherwise the clock is read as
 	 * often as its format can show a difference. */
 	app.clock_step = app.config.clock_interval_set ? app.config.clock_interval
@@ -2844,6 +3101,7 @@ int main(int argc, char **argv)
 	if (module_enabled(MODULE_MEMORY)) update_memory();
 	if (module_enabled(MODULE_NETWORK)) update_network();
 	if (module_enabled(MODULE_VOLUME)) volume_start();
+	if (module_enabled(MODULE_NOTIFICATIONS)) update_notifications();
 	for (struct output *output = app.outputs; output; output = output->next)
 		if (!output->closed && !create_bar(output)) {
 			fprintf(stderr, "charabar: couldn't create bar for %s\n", output->name);
@@ -2853,7 +3111,11 @@ int main(int argc, char **argv)
 	app.running = true;
 	time_t last_clock = time(NULL), last_cpu = last_clock,
 	       last_memory = last_clock, last_network = last_clock,
-	       last_volume = last_clock;
+	       last_volume = last_clock, last_battery = last_clock,
+	       last_brightness = last_clock;
+	if (module_enabled(MODULE_BATTERY)) update_battery();
+	if (module_enabled(MODULE_BRIGHTNESS)) update_brightness();
+	snprintf(app.session_text, sizeof(app.session_text), "⏻");
 	while (app.running && !stop_requested) {
 		if (wl_display_dispatch_pending(app.display) < 0)
 			break;
@@ -2866,12 +3128,16 @@ int main(int argc, char **argv)
 		};
 		nfds_t nfds = app.volume_fd >= 0 ? 2 : 1;
 		if (wl_display_flush(app.display) < 0) {
-			if (errno != EAGAIN) break;
-			pollfds[0].events |= POLLOUT;
+			if (errno == EAGAIN)
+				pollfds[0].events |= POLLOUT;
+			else if (errno != EPIPE)
+				fprintf(stderr, "charabar: wayland flush: %s\n", strerror(errno));
+			if (errno != EAGAIN)
+				break;
 		}
 		int result = poll(pollfds, nfds,
 			next_timeout_ms(time(NULL), last_cpu, last_memory, last_network,
-			                last_volume));
+			                last_volume, last_battery, last_brightness));
 		if (result < 0 && errno != EINTR)
 			break;
 		if (result > 0 && (pollfds[0].revents & (POLLERR | POLLHUP)))
@@ -2891,6 +3157,10 @@ int main(int argc, char **argv)
 			app.config.memory_interval, app.memory_text, update_memory);
 		changed |= refresh_module(MODULE_NETWORK, now, &last_network,
 			app.config.network_interval, app.network_text, update_network);
+		changed |= refresh_module(MODULE_BATTERY, now, &last_battery,
+			app.config.battery_interval, app.battery_text, update_battery);
+		changed |= refresh_module(MODULE_BRIGHTNESS, now, &last_brightness,
+			app.config.brightness_interval, app.brightness_text, update_brightness);
 		/* The reading arrives later, through volume_poll; this only starts
 		 * the query, when SIGUSR1 asks for one or the interval is up. */
 		if (module_enabled(MODULE_VOLUME)) {
@@ -2911,6 +3181,7 @@ int main(int argc, char **argv)
 			}
 		}
 		changed |= volume_changed;
+		if (module_enabled(MODULE_NOTIFICATIONS)) changed |= update_notifications();
 		if (changed) draw_all();
 	}
 	cleanup_app();

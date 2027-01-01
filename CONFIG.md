@@ -15,12 +15,8 @@ file, and a control client drives the running session from the shell.
 
 ```sh
 ./build.sh          # builds libspng, neuwld, neuswc, charaWC and charabar
-./build.sh clean    # wipe the meson/charabar build directories first
 ./install.sh        # copies the binaries into ~/.config/charawc
-./install.sh --uninstall  # removes ~/.config/charawc/built and charawc.desktop
 ```
-
-Both scripts also accept `-h` / `--help`.
 
 `swc-launch` needs to be setuid root to open the DRM device and switch VTs.
 `install.sh` prints the exact command; it is the only file that has to leave
@@ -42,7 +38,9 @@ TTY=/dev/tty3 ./run.sh
 ```
 
 Logs are written under `~/.config/charawc/log/`: `session.log` from a login,
-`run.log` from `run.sh`. The previous login is kept as `session.log.previous`.
+`run.log` from `run.sh`, and `update.log` from `update.sh`. The previous login
+and run are kept as `session.log.previous` and `run.log.previous`. charaWC
+logs timestamps and its startup, restart and shutdown reasons to `run.log`.
 
 Check a configuration without starting anything:
 
@@ -54,12 +52,29 @@ charawc -C -c /path/to/config.lua
 Write the starter configuration, if there is not one already:
 
 ```sh
-charawc --write-config   # short form: charawc -W
+charawc --write-config
 ```
 
-Both `charawc` and `charactl` also accept `-h` / `--help`.
-
 `install.sh` does this for you. An existing `config.lua` is never overwritten.
+
+### Generating a configuration for this machine
+
+`--write-config` writes the same file everywhere. `--gen-config` looks at the
+machine first: it lists the connected monitors in `/sys/class/drm`, reads each
+one's preferred mode to place them left to right, and binds `mod+Return` to a
+terminal that is actually installed (checking `foot`, `kitty`, `alacritty`,
+`wezterm`, `ghostty`, `xterm` and `st`, in that order, or `$TERMINAL` when it
+is a single command on `PATH`).
+
+```sh
+charawc --gen-config
+charawc --gen-config -c ~/.config/charawc/config.lua
+```
+
+It also enables tiling with the scrolling layout and turns the built-in login
+on, so the generated file describes the desktop this build is for. An existing
+file is left alone. Review the `monitors` block afterwards if the session comes
+up in a different arrangement than the file predicts.
 
 ## The configuration file
 
@@ -84,9 +99,104 @@ return {
 }
 ```
 
-Reload it with `charactl reload` or the `reload` action. A configuration that
-fails to parse is reported and the running one is kept, so a bad edit cannot
-take the session down; fix the file and reload again.
+### Settings at a glance
+
+Every top-level key is optional. This is the whole file, with the default each
+key falls back to:
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `mod` | `"logo"` | Modifier that `mod+` means in a binding. See [Key bindings](#key-bindings). |
+| `appearance` | built-in dark rings and titlebar off | Colours, borders, titlebars, titles, cursor and wallpaper. See [Borders](#borders), [Titlebars](#titlebars), [Window titles](#window-titles) and [Cursor and wallpaper](#cursor-and-wallpaper). |
+| `bar` | disabled | Starts `charabar`. See [The bar](#the-bar). |
+| `tiling` | disabled, master, 55%, 6px gaps | How workspaces tile. See [Tiling](#tiling). |
+| `overview` | monitor scope, labels on | The packed window picker. See [Overview](#overview). |
+| `input` | half-speed scrolling, 3-finger swipes | Wheel speed and touchpad swipe gestures. See [Input](#input). |
+| `login` | disabled, PAM service `login` | The built-in login screen that holds the session before anything starts. See [Login](#login). |
+| `bindings` | the built-in set | Keys and what they run. See [Key bindings](#key-bindings). |
+| `rules` | none | Per-application geometry, ids and tiling. See [Rules](#rules). |
+| `monitors` | the compositor's own layout | Connector positions. See [Monitors and workspaces](#monitors-and-workspaces). |
+| `exec_once` | none | Commands started once when the session starts. See [Starting programs](#starting-programs). |
+| `exec` | none | Commands run again on every configuration load. See [Starting programs](#starting-programs). |
+| `env` | none | Environment for everything charaWC starts. See [Environment](#environment). |
+| `raise_on_hover` | `false` | Whether hovering raises a window. See [Mouse](#mouse). |
+| `fullscreen_follows_client` | `false` | Whether a client's named monitor wins. See [Monitors and workspaces](#monitors-and-workspaces). |
+
+### What the file can use
+
+Configuration is data, not a script that may run programs. Lua's base, `table`,
+`string` and `math` libraries are available, and `os.getenv` reads a variable.
+`io`, `dofile`, `loadfile`, `load` and `os.execute` are not. `require` resolves
+only `palette`, from `palette.lua` beside `config.lua`, so colour hex values do
+not have to be copied. Programs are started only from `exec` and `exec_once`.
+
+### Applying a change: reload, not restart
+
+`charactl reload` (or the `reload` action) re-reads `config.lua` without
+disconnecting anything. Windows keep their places, workspaces and monitors
+stay put, and the new appearance, bar values, bindings, rules, `env` and
+`exec` commands take effect. `exec_once` is not run again, and tiling layouts
+reset to what the file says while each workspace keeps whether it tiles.
+Nothing here needs a restart.
+
+A restart is only for loading a new binary: it disconnects clients and brings
+the session back. `charactl restart` does it in place on the same VT, while
+`update.sh` does it after building.
+
+A configuration that fails to parse is reported and the running one is kept,
+so a bad edit cannot take the session down; fix the file and reload again.
+
+### Restarting after an update
+
+`charactl restart` (or `mod+ctrl+r`) re-executes charaWC in place. The VT,
+DRM master and Wayland socket stay alive, so the session does not log out and
+the new binary is loaded on the same VT.
+
+The Wayland protocol state cannot survive an exec. Clients are disconnected,
+and clients that implement compositor handoff reconnect on their own; Qt
+programs do this when `QT_WAYLAND_RECONNECT=1` is set, which charaWC sets by
+default when the variable is absent.
+
+Everything else comes from a snapshot written before the exec. It records
+each monitor's workspace, and for every window its monitor, workspace,
+floating geometry, tiling order and weights, and its fullscreen, maximized,
+minimized, hidden, pinned and focused state, together with the command line
+of the process that owns it. A client that does not reconnect is started
+again, and its window is matched back by process ID and then by application
+id and title. Monitors are matched by connector name, so workspaces stay on
+the monitor they were on. `exec_once` services that survived are adopted
+rather than started twice.
+
+VSCode keeps all of its windows in one process, so recording that process
+once would bring back one window out of many. Each VSCode window is recorded
+separately and relaunched as its own `code --new-window`, one launch per
+saved window.
+
+Some clients cannot be restored exactly: Xwayland windows that do not expose
+their process ID, applications that cannot be started from their original
+command line, and multiple windows owned by one process that does not
+restore its own windows. Apart from VSCode, those windows may come back in a
+different place or not at all, and a client is free to choose its own size
+when it reopens, so a recorded geometry is a request rather than a
+guarantee. Use `charactl reload` for configuration changes that do not need
+a new binary.
+
+A configuration that does not parse stops the restart before any client is
+disconnected. `update.sh` writes its steps and results to
+`~/.config/charawc/log/update.log`. If the running charaWC predates in-place
+restart, `update.sh` writes the same snapshot to
+`$XDG_RUNTIME_DIR/charawc-update-<pid>.state` and runs the detached restart,
+logging its output to the same `update.log`. That path also relaunches the
+session's direct client processes because the old binary can neither re-exec
+nor hand off its clients. If the snapshot or the restart cannot be reached,
+the running session is left alone.
+
+A restart loads `config.lua` again before it disconnects anything, so a broken
+edit stops it early. `exec_once` commands are not run again for services that
+survived; the ones the snapshot starts are the recorded client processes.
+`env` applies to those relaunched clients and the new session, while `rules`
+only decide where a returning window is placed when the snapshot has no record
+for it.
 
 At startup there is no running configuration to fall back on, so:
 
@@ -113,10 +223,11 @@ alone.
 ```lua
 tiling = {
     enabled = true,
-    layout = "master",    -- master, columns, rows, grid or monocle
+    layout = "master",    -- master, columns, rows, grid, monocle or scrolling
     gaps = { inner = 6, outer = 6 },
     smart_gaps = true,    -- a workspace showing one window gets no gaps
     master = { count = 1, ratio = 55, side = "left" },
+    scrolling = { width = 50 },  -- one column's share of the screen
     resize_step = 40,     -- pixels a keyboard resize moves a fence
     insert = "after_focus",
 }
@@ -131,9 +242,10 @@ tiling = {
 | `gaps.inner` | Between neighbouring windows. |
 | `gaps.outer` | Around the edge of the workspace. |
 | `smart_gaps` | Drop both when a workspace is showing one window. Default `true`. |
-| `master.count` | Windows in the master group (`1` to `256`). |
-| `master.ratio` | The master group's share, as an integer percentage from `5` to `95` (note: `get_tiling` prints a decimal fraction like `0.55`, and `tile_master_ratio` takes a signed delta in percent). |
+| `master.count` | Windows in the master group. |
+| `master.ratio` | The master group's share, as a percentage from 5 to 95. |
 | `master.side` | `left`, `right`, `top` or `bottom`. |
+| `scrolling.width` | Width of one scrolling column, as a percentage of the viewport. Default `50`. |
 | `resize_step` | Pixels a `tile_resize_*` with no argument moves a fence. |
 | `insert` | Where a new window lands: `after_focus`, `end` or `start`. |
 | `drag_swaps` | Whether a mod+drag over another tiled window trades their places. Default `true`. |
@@ -163,6 +275,14 @@ a reload leaves that where you put it.
 +------+------+    |      1      |   every window gets the whole
 |  3   |  4   |    |             |   workspace, the focused one on top
 +------+------+    +-------------+
+
+ scrolling (niri-style)
++------+------+------+------+------+
+|      |      |      |      |      |   the view shows two columns here;
+|  1   |  2   |  3   |  4   |  5   |   the rest is to the right and the
+|      |      |      |      |      |   wheel moves the view
++------+------+------+------+------+
+        <---- one screen ---->
 ```
 
 **master** is a master group beside a stack of everything else. `master.count`
@@ -177,10 +297,26 @@ row.
 incomplete last row stretches to fill.
 
 **monocle** gives every window the whole workspace, one on top of another.
-The outer gap applies, while the inner gap is ignored.
 Focusing a window brings it to the front, so `focus_next` and `focus_prev` step
 through them; so do `focus_left` and the rest, which have nothing to point at in
 monocle and step through the order instead, wrapping at both ends.
+
+**scrolling** (also accepted as `niri`) gives every window a column and lays
+the columns out left to right. `scrolling.width` is how much of the screen one
+column takes, 10 to 100 percent, default 50. A window of weight 1.0 gets that
+share, and a window's share from `tile_resize_left`/`tile_resize_right` or from
+another layout scales it, so a column can be wider or narrower than the default.
+When the columns are wider than the viewport the content scrolls: the mouse
+wheel over the workspace moves it 30 pixels per notch, a three-finger swipe
+sideways moves it with the fingers and settles on the nearest column, focusing
+a column with `focus_left`/`focus_right` brings it into view (centred when it
+fits), and `tile_layout_next` back to
+another layout keeps every window's weight and place. `tile_scrolling_toggle`
+switches to scrolling and back to whichever layout the workspace had before,
+so it can be bound as a one-key niri mode. Columns are not squeezed
+to fit, so with one window the remaining space is left empty -- this is the one
+layout that does not fill the workspace exactly. Vertical resizing does nothing
+here; a column is full height.
 
 ### Sizes
 
@@ -204,11 +340,15 @@ is not squeezed past it -- the fence stops there instead.
 | `tile_promote` | Send a window to the master slot, or swap it back. |
 | `tile_swap` | Trade places with the focused window. |
 | `tile_equalize` | Every window back to an equal share. |
-| `tile_master` `tile_columns` `tile_rows` `tile_grid` `tile_monocle` | Switch this workspace's layout. |
+| `tile_master` `tile_columns` `tile_rows` `tile_grid` `tile_monocle` `tile_scrolling` | Switch this workspace's layout. `scrolling` is the niri-style layout. |
+| `tile_scrolling_toggle` | Toggle the niri-style layout, returning to the previous one. |
 | `tile_layout_next` `tile_layout_prev` | Step through them. |
-| `tile_master_count` | Change the master count by the given amount (clamped to `1..256`). |
-| `tile_master_ratio` | Change the master ratio by the given signed percentage delta (clamped to `0.05..0.95`). |
+| `tile_master_count` | Change the master count by the given amount. |
+| `tile_master_ratio` | Change the master ratio by the given percentage. |
 | `get_tiling` | The layout, how many windows are tiled, the master settings, and whether the workspace tiles. |
+
+A three-finger swipe up or down changes workspace, wrapping at the ends; a
+shorter swipe does nothing.
 
 With the mouse, on a tiled window:
 
@@ -302,8 +442,8 @@ appearance = {
 | Setting | Values |
 | --- | --- |
 | `width` | `0` to `64` pixels |
-| `focused` | `#RRGGBB` or `#AARRGGBB` (alpha is honoured for rings and window titles) |
-| `unfocused` | `#RRGGBB` or `#AARRGGBB` (alpha is honoured for rings and window titles) |
+| `focused` | `#RRGGBB` or `#AARRGGBB` |
+| `unfocused` | `#RRGGBB` or `#AARRGGBB` |
 
 Two rings are supported. Leaving `rings` out gives a single 2px ring.
 
@@ -328,7 +468,7 @@ appearance = {
         height = 24,
         padding = 8,
         title_position = "center",        -- left, center, right
-        buttons = { "minimize", "fullscreen", "close" },   -- add "pin" to show it
+        buttons = { "minimize", "fullscreen", "close", "pin" },
         buttons_style = "classic",        -- classic or circles
         buttons_position = "right",       -- left or right
         fullscreen_action = "maximize",   -- what the middle button does
@@ -339,20 +479,89 @@ appearance = {
 }
 ```
 
-Up to four buttons, in the order given (the default trio omits `pin`; list it
-explicitly if you want a pin button). `hover` and `pressed` apply to
-`buttons_style = "classic"` on focused windows. Titlebar and button colours are
-forced opaque (`#RRGGBB`; any `AA` alpha in `#AARRGGBB` is discarded). With
-`buttons_style = "circles"` the button colours come from `circle_colors`, which
-accepts `preset = "macos"` or individual `close`, `minimize`, `fullscreen` and
-`pin` colours.
+Up to four buttons, in the order given. `hover` and `pressed` apply to
+`buttons_style = "classic"` on focused windows. With `buttons_style =
+"circles"` the button colours come from `circle_colors`, which accepts
+`preset = "macos"` or individual `close`, `minimize`, `fullscreen` and `pin`
+colours.
 
 Turn a titlebar off for one application with `titlebar = false` in a rule.
 
+### Glass surfaces
+
+Titlebar backgrounds, border rings and the bar all take `#AARRGGBB` colours.
+Give the RGB part an alpha below `ff` and the surface becomes translucent: the
+compositor blends the tint over the wallpaper and whatever is behind the
+window. There is no blur pass, so the content behind stays sharp.
+
+```lua
+appearance = {
+    titlebar = {
+        focused = { background = "#d60c0c0e", foreground = "#efe7f2" },
+        unfocused = { background = "#d6000000", foreground = "#be97c6" },
+    },
+    rings = {
+        { width = 2, focused = "#b8dfb7eb", unfocused = "#b82a2633" },
+    },
+}
+bar = { background = "#cc0c0c0e" }
+```
+
+An opaque `#RRGGBB` colour is still the default and is cheaper: it replaces
+the pixels instead of blending them. The generated palette carries ready-made
+values at `palette.glass.titlebar`, `.bar`, `.border` and `.highlight`, so a
+whole glass session can be written without copying hex values:
+
+```lua
+local palette = require("palette")
+
+return {
+    appearance = {
+        titlebar = {
+            focused = { background = palette.glass.titlebar,
+                        foreground = palette.roles.fg },
+            unfocused = { background = palette.glass.titlebar,
+                          foreground = palette.roles.fgMuted },
+        },
+        rings = {
+            { width = 2, focused = palette.glass.border,
+              unfocused = palette.roles.border },
+        },
+    },
+    bar = {
+        background = palette.glass.bar,
+        foreground = palette.roles.fg,
+        accent = palette.roles.accent,
+        muted = palette.roles.fgMuted,
+    },
+}
+```
+
+Apply it with `charactl reload`; changing a colour does not need a restart.
+An `#AARRGGBB` colour whose alpha is `ff` is opaque, so check the first two
+digits after `#` when a surface is supposed to be glass.
+
+### Window opacity
+
+Window content can be faded as a whole, independently of the client's own
+alpha and of the glass surfaces around it:
+
+```lua
+appearance = {
+    opacity = 94,   -- 0 invisible, 100 opaque, the default
+}
+```
+
+This fades the pixels a client draws; it does not blur them, and it does not
+change the titlebar or border, which keep the alpha in their own colours. A
+client that already draws translucent content keeps its alpha and the two
+multiply. `charactl reload` applies a new value to every open window without
+reconnecting anything. The cost is one extra blend per translucent window;
+opaque windows take the same path as before.
+
 ### Pinning
 
-The `pin` button (when listed in `appearance.titlebar.buttons`; it is not in
-the default trio) keeps a window above the others, fullscreen ones included --
+The `pin` button keeps a window above the others, fullscreen ones included --
 a terminal pinned over a fullscreen video stays visible instead of being
 buried. Click it again to let go. The button shows the state: the pin stays
 lit while it is holding, rather than only on hover.
@@ -372,30 +581,36 @@ titlebar.
 ```lua
 appearance = {
     font = "sans-serif:size=11",
+    -- Glyphs the font above lacks, such as Nerd Font icons, are taken from
+    -- this family. Set it to "" to draw the missing-glyph box instead.
+    fontFallback = "Symbols Nerd Font Mono",
     title = {
         enabled = true,
-        font = "sans-serif:size=11", -- optional; overrides appearance.font for titles
-        format = "%t",       -- %t title, %a app_id, %i window id, %w workspace, %% literal %
+        format = "%t",       -- %t title, %a app_id, %i window id, %w workspace
         edge = "top",        -- top, right, bottom, left
         align = "start",     -- start, center, end
         foreground = "#ebdbb2",
         background = "#1d2021",
-        padding = 0,
+        padding = 4,
         offset_x = 0,
         offset_y = 0,
     },
 }
 ```
 
+The fallback family is opened at the title font's pixel size, so the two
+blend on one baseline. It applies to the title and titlebar text; the bar
+itself is drawn by `charabar`, which relies on Pango's own fallback.
+
 ## Cursor and wallpaper
 
 ```lua
 appearance = {
-    cursor = { theme = "Adwaita", size = 24 },
+    cursor = { theme = "sand", size = 24 },
     wallpaper = {
         path = "~/pictures/wall.png",   -- PNG, up to 8192x8192
         mode = "fill",                  -- fill, fit or center
-        background = "#1d2021",         -- opaque #RRGGBB; #AARRGGBB with AA != ff is rejected
+        background = "#1d2021",         -- shown where the image does not reach
     },
 }
 ```
@@ -425,7 +640,7 @@ charactl close '#7'        # by automatic id
 charactl close             # the focused window
 ```
 
-`#`, `:`, and whitespace (spaces, tabs, newlines) are reserved and cannot appear in a name.
+`#` and `:` are reserved and cannot appear in a name.
 
 ## Rules
 
@@ -483,16 +698,31 @@ specific window; without it, actions apply to the focused one.
 Key names come from xkbcommon: `Return`, `space`, `BackSpace`, `Tab`, `Escape`,
 `F1`, `a`, `1`, and so on.
 
-Leaving `bindings` out entirely gives a default set of 44 bindings:
-`mod+Return` spawn `foot`, `mod+q` close, `mod+f` maximize, `mod+shift+f`
-fullscreen, `mod+m`/`mod+n` minimize and restore, `mod+c` centre, `mod+Tab`
-overview, `mod+shift+Tab` `focus_prev`, `mod+shift+r` reload, `mod+shift+e`
-quit, `mod+t` toggle tiling, `mod+space` `tile_layout_next`, `mod+o`
-`tile_promote`, `mod+h`/`mod+j`/`mod+k`/`mod+l` focus left/down/up/right,
-`mod+shift+h`/`mod+shift+j`/`mod+shift+k`/`mod+shift+l` `tile_move_*`,
-`mod+ctrl+h`/`mod+ctrl+j`/`mod+ctrl+k`/`mod+ctrl+l` `tile_resize_*`,
-`mod+1`..`mod+9` switch workspace, and `mod+shift+1`..`mod+shift+9`
-`move_workspace`.
+Leaving `bindings` out entirely gives a default set: `mod+Return` a terminal,
+`mod+q` close, `mod+f` maximize, `mod+shift+f` fullscreen, `mod+m`/`mod+n`
+minimize and restore, `mod+c` centre, `mod+h`/`mod+j`/`mod+k`/`mod+l`
+focus left/down/up/right, `mod+1`..`mod+9`
+workspaces, `mod+shift+r` reload, `mod+ctrl+r` restart, `mod+shift+e` quit.
+
+## Input
+
+```lua
+input = {
+    scroll_factor = 50,   -- percent of libinput's own speed
+    swipe_fingers = 3,    -- 0 turns swipes off
+    swipe_threshold = 90, -- pixels for a vertical swipe to change workspace
+}
+```
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `scroll_factor` | `50` | Wheel and touchpad scrolling in percent of libinput's speed, 5 to 2000. `100` leaves it untouched. |
+| `swipe_fingers` | `3` | Fingers a touchpad swipe needs; `0` disables gestures. |
+| `swipe_threshold` | `90` | Pixels a vertical swipe must travel before it changes workspace. |
+
+A swipe sideways on a niri (`scrolling`) workspace moves the columns with the
+fingers and settles on the nearest one. A swipe up or down changes workspace
+and wraps at the ends. A swipe shorter than `swipe_threshold` does nothing.
 
 ## Mouse
 
@@ -536,8 +766,7 @@ taskbar or dock.
 Each monitor has its own nine workspaces, so changing one monitor's workspace
 leaves the others as they were.
 
-Monitor positions are set by connector name (`x` and `y` are optional integers;
-unmatched connector names are ignored without a warning):
+Monitor positions are set by connector name:
 
 ```lua
 monitors = {
@@ -598,6 +827,63 @@ the directly launched process is trusted, not daemonized descendants. For
 example, pass the foreground option supported by your input-method program.
 Screen locking also suspends input-method forwarding.
 
+## Environment
+
+`env` sets variables for everything charaWC starts: clients, Xwayland, the
+bar and every `exec` command. It is applied before the session starts and
+again on reload; a variable removed from the table is unset.
+
+```lua
+env = {
+    QT_QPA_PLATFORMTHEME = "qt6ct",
+    QT_STYLE_OVERRIDE = "kvantum",
+    XCURSOR_THEME = "sand",
+    XCURSOR_SIZE = "24",
+},
+```
+
+Names use letters, digits and underscores, and cannot start with a digit.
+`appearance.cursor` also exports `XCURSOR_THEME` and `XCURSOR_SIZE`; when
+both name a cursor theme, the appearance setting wins.
+
+## Desktop theme
+
+`palette.json` is the single source for the desktop palette. `genTheme.py`
+writes the GTK 3 and 4 CSS and settings, Kvantum and qt5ct/qt6ct themes,
+fontconfig defaults, and `palette.lua`. Installing also applies the matching
+gsettings values, grants Flatpak read-only access to the theme paths, and
+backs up any file it replaces as `.bak`:
+
+```sh
+python3 genTheme.py --install
+```
+
+The icon theme is `sand`, installed to `~/.local/share/icons/sand`. It
+inherits `breeze-dark` and overrides common actions, apps, devices, mimetypes,
+places and status icons with Lucide outlines at stroke 1.75, drawn in the
+palette foreground. The vendored Lucide subset and its ISC licence live in
+`assets/lucide/`.
+
+The same directory carries the `sand` cursor theme. `genTheme.py` draws 18
+Xcursor shapes (arrow, text, hand, resize, zoom, copy, alias and so on) from
+the palette foreground and background, renders them at 24 to 96 px with
+`rsvg-convert`, and writes the Xcursor files itself. 62 standard cursor names
+are symlinked to those shapes.
+
+The same values are available to this file without copying hex codes:
+
+```lua
+local palette = require("palette")
+return {
+    appearance = {
+        rings = { { width = 2, focused = palette.roles.accent,
+                    unfocused = palette.roles.border } },
+    },
+}
+```
+
+`require` resolves only `palette`, from `palette.lua` beside `config.lua`.
+
 ## The bar
 
 charabar is a separate program. Set `bar.enabled = true` and charaWC starts
@@ -624,10 +910,9 @@ bar = {
     accent = "#fabd2f",
     modules = {
         left = { "workspaces", "window" },
-        center = { "taskbar" },
         right = { "network", "volume", "clock" },
     },
-    clock = { format = "%a %d/%m/%Y  %H:%M", interval = 30 },
+    clock = { format = "%a %d/%m/%Y  %I:%M %p", interval = 30 },
 }
 ```
 
@@ -645,10 +930,9 @@ Available modules are `workspaces`, `window`, `taskbar`, `clock`, `cpu`,
 | `padding` | Space between the bar's edge and the first module |
 | `spacing` | Space between modules |
 | `font` | Pango font description, e.g. `"MonaspiceRn Nerd Font Regular 10"` |
-| `background`, `foreground` | Bar colours |
+| `background`, `foreground` | Bar colours; an `#AARRGGBB` background makes the bar glass |
 | `accent` | Used for the active workspace and similar highlights |
 | `muted` | Used for text that should recede, such as inactive entries |
-| `modules` | Table with optional `left`, `center`, and `right` lists of module names |
 
 ### Module options
 
@@ -659,20 +943,18 @@ about every change, and polling would fork a `wpctl` every interval to read
 a number that had not moved. Set an interval to poll instead. The other
 modules have no such mode and require at least 1. `clock` without an
 `interval` is refreshed as often as its format can show a difference: once
-a minute for `%H:%M`, once a second for a format with seconds in it.
+a minute for `%H:%M` or `%I:%M`, once a second for a format with seconds in
+it.
 
 ```lua
 workspaces = { count = 9, format = "%n" },
-window     = { empty = "", max_length = 80 },
-clock      = { format = "%a %d/%m/%Y  %H:%M", interval = 30 },
+clock      = { format = "%a %d/%m/%Y  %I:%M %p", interval = 30 },
 memory     = { format = "mem %p%", interval = 2 },
 volume     = { format = "vol %p%", format_muted = "Muted", interval = 0 },
 network    = { format_online = "net", format_offline = "---", interval = 5 },
 ```
 
 `%p` is the percentage a module reports; `%n` is the workspace number.
-`window.empty` sets the text shown when no window is focused (up to 127 bytes),
-and `window.max_length` truncates the title (`1` to `512` characters).
 
 The taskbar has more, because it is the one module that has to fit an
 unpredictable number of entries into whatever room the others leave:
@@ -687,8 +969,11 @@ unpredictable number of entries into whatever room the others leave:
 | `scroll_step` | Pixels the strip moves per wheel notch |
 
 `clock.format` is a `strftime` format, so `%H:%M` is a 24-hour clock and
-`%I:%M %p` a 12-hour one. Note that `%M` is the minute but `%m` is the month
-number, and `%h` is the abbreviated month name, not the hour. `interval` is
+`%I:%M %p` a 12-hour one. The starter configuration and charabar's default
+use the 12-hour form. Note that `%M` is the minute but `%m` is the month
+number, `%h` is the abbreviated month name, not the hour, and `%p` inside a
+clock format is AM/PM (outside one, in a module's own format, it is the
+percentage that module reports). `interval` is
 how often the clock is re-read, in seconds; keep it well under a minute for a
 `%M` clock, or the minute on show can lag behind by nearly that long.
 
@@ -699,8 +984,8 @@ how often the clock is re-read, in seconds; keep it well under a minute for a
 `charactl` sends one command to the running compositor and prints the reply.
 IPC connections time out after ten seconds without progress and are capped at
 64 simultaneous clients; queued replies are bounded to 64 KiB per client.
-Commands marked with `<window>` take a selector first. Omitting the selector
-defaults to the focused window; passing an empty selector is rejected.
+Commands marked with a window take a selector first, defaulting to the focused
+window.
 
 ```sh
 charactl focus term
@@ -724,12 +1009,12 @@ charactl list_windows
 | `minimize` | `<window>` |
 | `restore` | `[window]` — without one, the most recently minimized |
 | `hide`, `show` | `<window>` — hide until explicitly shown or activated; show also restores its workspace/minimized state |
-| `raise`, `lower` | `<window>` — `raise` moves to the top of the layer; `lower` steps one position back. Both return an error if the window is not visible, and `lower` returns an error if there is no other visible window in the same stacking layer (pinned/unpinned); `raise` still returns `ok` when already at the top. |
+| `raise`, `lower` | `<window>` |
 | `pin` | `<window>` — toggles staying above the others |
 | `close` | `<window>` |
 
-Geometry commands do not apply to a window that is fullscreen, maximized, or
-tiled; restore it or untile it with `charactl tile <window>` first.
+Geometry commands do not apply to a window that is fullscreen or maximized;
+restore it first.
 
 ### Focus and workspaces
 
@@ -753,10 +1038,11 @@ tiled; restore it or untile it with `charactl tile <window>` first.
 | `tile_promote` | `<window>` — to the master slot, or back |
 | `tile_swap` | `<window>` — trades places with the focused one |
 | `tile_equalize` | — |
-| `tile_master`, `tile_columns`, `tile_rows`, `tile_grid`, `tile_monocle` | — |
+| `tile_master`, `tile_columns`, `tile_rows`, `tile_grid`, `tile_monocle`, `tile_scrolling` | — |
+| `tile_scrolling_toggle` | — on, or back to the previous layout |
 | `tile_layout_next`, `tile_layout_prev` | — |
-| `tile_master_count` | `<change>` (signed delta, clamped to `1..256`) |
-| `tile_master_ratio` | `<+/-percent>` (relative signed delta, clamped to `0.05..0.95`) |
+| `tile_master_count` | `<change>` |
+| `tile_master_ratio` | `<percent>` |
 
 ### Screen
 
@@ -779,7 +1065,7 @@ with it.
 | `get_title`, `get_app_id`, `get_id` | `<window>` |
 | `get_focus` | id of the focused window |
 | `get_workspace` | active workspace |
-| `get_tiling` | active workspace's `layout`, tiled window count, `side count ratio` (fraction formatted `%.2f`, e.g. `0.55`), and `on` or `off` |
+| `get_tiling` | active workspace's `layout`, tiled window count, `side count ratio`, and `on` or `off` |
 | `get_screen_geometry` | active monitor's `x y width height` |
 | `get_cursor_position` | `x y` |
 | `list_windows` | one line per window: id, workspace, geometry, app_id, title |
@@ -790,28 +1076,84 @@ with it.
 | Command | Effect |
 | --- | --- |
 | `reload` | Re-read `config.lua` |
+| `restart` | Re-exec charaWC in place and load an updated binary |
+| `lock` | Hide every window behind the built-in login prompt |
 | `quit` | End the session |
 
 ---
 
-## Screen locking
+## Login
 
-charaWC implements `ext-session-lock-v1`, so any locker written for it --
-`swaylock`, `waylock`, `gtklock` -- works. There is no lock command built in;
-bind whichever you use:
+charaWC can halt at a login prompt of its own, after the wallpaper is loaded
+and before anything else exists. It is part of the compositor: no locker, no
+greeter and no helper client is started.
 
 ```lua
-{ key = "mod+alt+l", spawn = { "swaylock", "-f" } },
+login = {
+    enabled = true,
+    pam_service = "login",   -- a name in /etc/pam.d
+    prompt = "Password",
+}
 ```
 
-Note that `mod+shift+l` is already bound by default to `tile_move_right`; using
-it requires a custom `bindings` list that replaces the defaults.
+| Setting | Meaning |
+| --- | --- |
+| `enabled` | Show the prompt before the session starts. Default `false`. |
+| `pam_service` | The PAM service to authenticate against. Default `login`, which is `/etc/pam.d/login`. |
+| `prompt` | Label above the password field. |
 
-While the session is locked, windows are hidden, the wallpaper is painted
-black, and key bindings do nothing. Switching virtual terminal
+The prompt is drawn over the wallpaper charaWC has just committed, and takes
+the keyboard through swc's input mode. Until PAM accepts the password, charaWC
+starts nothing else: no `bar`, no `charanotif`, no `exec_once`/`exec` commands,
+no restored clients, and no key bindings, since a binding could spawn an
+application. A client that connects anyway has its windows held off screen and
+shown after login. `charactl quit` still works, and switching VT still works.
+
+The password is verified by PAM in a child process, so a slow NSS lookup does
+not freeze the compositor; the prompt says `Authenticating...` meanwhile and
+gives up after 20 seconds. `pam_authenticate` and `pam_acct_mgmt` are both
+required to succeed. An empty password is not tried.
+
+After a successful login charaWC sets `CHARAWC_AUTHENTICATED=1` in its own
+environment. `charactl restart` inherits it, so re-execing after an update does
+not ask for the password again. A new session, and a `charactl quit`, do.
+
+The setting is read when a session starts, so `charactl reload` does not put a
+prompt in front of an already running desktop; it takes effect the next time
+the session is started.
+
+The `lock` action (or `charactl lock`) puts the same prompt in front of a
+running session without stopping anything: applications keep running, every
+window is hidden, and they reappear where they were once the password is
+accepted. It works whether or not `login.enabled` is set, so a key binding can
+lock on demand even with the startup prompt disabled:
+
+```lua
+{ key = "mod+Escape", action = "lock" },
+```
+
+Building the prompt requires `libpam` (see [Dependencies](README.md#dependencies)). If
+the prompt cannot be shown at all -- no monitor, no user name, or the keyboard
+cannot be taken -- `charawc` exits rather than starting the session behind a
+screen that cannot be passed.
+
+## External lockers
+
+charaWC also implements `ext-session-lock-v1`, so a separate locker such as
+`swaylock`, `waylock` or `gtklock` can be used instead of the prompt above.
+While one of those holds the session, windows are hidden, the wallpaper is
+painted black, and key bindings do nothing. Switching virtual terminal
 (`Ctrl+Alt+F2`) is the deliberate exception, and is the way out if a locker
 crashes: a locker that dies does **not** unlock the session, which is the
 point of locking it.
+
+The built-in prompt (`charactl lock`, or the `lock` action) is the one that
+matches the bar and its session menu; reach for an external locker only if you
+want its look instead:
+
+```lua
+{ key = "mod+Escape", action = "lock" },
+```
 
 ## Idling
 
@@ -821,7 +1163,7 @@ a while, which is what an idle daemon uses to lock or blank the screen:
 ```lua
 exec_once = {
     { argv = { "swayidle", "-w",
-               "timeout", "300", "swaylock -f",
+               "timeout", "300", "charactl lock",
                "timeout", "600", "charactl quit" } },
 },
 ```

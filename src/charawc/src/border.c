@@ -11,20 +11,21 @@ decor_create(void)
 	if (!d)
 		return NULL;
 
-	d->fontname = strdup("sans-serif:size=11");
-	if (!d->fontname) {
-		free(d);
+	d->fontname = strdup("Sarasa Mono J Nerd Font:size=10");
+	d->fallback_font = strdup("Symbols Nerd Font Mono");
+	if (!d->fontname || !d->fallback_font) {
+		decor_destroy(d);
 		return NULL;
 	}
 	d->edge = SWC_DECOR_EDGE_TOP;
 	d->align = SWC_DECOR_ALIGN_START;
-	d->foreground = 0xffebdbb2;
-	d->background = 0xff1d2021;
+	d->foreground = 0xffefe7f2;
+	d->background = 0xff0c0c0e;
 	d->bar_height = 24;
 	d->bar_padding = 8;
 	d->bar_align = SWC_DECOR_ALIGN_CENTER;
-	d->bar_focused = (struct titlebar_style){ 0xff1d2021, 0xffebdbb2 };
-	d->bar_unfocused = (struct titlebar_style){ 0xff141617, 0xff928374 };
+	d->bar_focused = (struct titlebar_style){ 0xff0c0c0e, 0xffefe7f2 };
+	d->bar_unfocused = (struct titlebar_style){ 0xff000000, 0xffbe97c6 };
 	d->titlebar.buttons_style = SWC_TITLEBAR_BUTTONS_CLASSIC;
 	d->titlebar.count = 3;
 	d->titlebar.buttons[0] = SWC_TITLEBAR_MINIMIZE;
@@ -40,32 +41,30 @@ decor_destroy(struct decor *d)
 	if (!d)
 		return;
 	free(d->fontname);
+	free(d->fallback_font);
 	free(d);
 }
 
-#define CHARA_TITLE_MAX 512
-
-/* Expand the configured title format for one window into out.
+/* Expand the configured title format for one window.
  * %t title, %a app_id, %i window id, %w workspace, %% a literal percent. */
 static const char *
-expand_title(const struct client *c, char *out, size_t size)
+expand_title(struct client *c)
 {
+	static char buf[MAXSIZE];
 	const char *fmt = config.values.title_format;
 	size_t o = 0;
 
-	if (!size)
-		return "";
 	if (!fmt || !c || !c->win) {
-		out[0] = '\0';
-		return out;
+		buf[0] = '\0';
+		return buf;
 	}
-	for (const char *p = fmt; *p && o + 1 < size; ++p) {
+	for (const char *p = fmt; *p && o + 1 < sizeof(buf); ++p) {
 		char label[CHARA_NAME_MAX + 16];
 		const char *insert = NULL;
 		char number[16];
 
 		if (*p != '%') {
-			out[o++] = *p;
+			buf[o++] = *p;
 			continue;
 		}
 		switch (*++p) {
@@ -86,13 +85,13 @@ expand_title(const struct client *c, char *out, size_t size)
 		if (!insert)
 			continue;
 		size_t n = strlen(insert);
-		if (n > size - 1 - o)
-			n = size - 1 - o;
-		memcpy(out + o, insert, n);
+		if (n > sizeof(buf) - 1 - o)
+			n = sizeof(buf) - 1 - o;
+		memcpy(buf + o, insert, n);
 		o += n;
 	}
-	out[o] = '\0';
-	return out;
+	buf[o] = '\0';
+	return buf;
 }
 
 /* Borders and titlebars are drawn outside the window's content geometry, so
@@ -186,7 +185,6 @@ chara_decorate(struct client *c, bool focused)
 		return;
 	}
 
-	char title[CHARA_TITLE_MAX];
 	const struct titlebar_style *style = focused ? &d->bar_focused
 	                                             : &d->bar_unfocused;
 	struct swc_decor decor = {
@@ -197,13 +195,13 @@ chara_decorate(struct client *c, bool focused)
 			.enabled = d->enabled || bar,
 			.edge = bar ? SWC_DECOR_EDGE_TOP : d->edge,
 			.align = bar && d->bar_align_set ? d->bar_align : d->align,
-			/* swc_decor_prepare() copies title.string before returning. */
-			.string = expand_title(c, title, sizeof(title)),
+			.string = expand_title(c),
 			.color = bar ? style->foreground : d->foreground,
 			.padding = bar ? d->bar_padding : d->padding,
 			.offset_x = bar ? 0 : d->offset_x,
 			.offset_y = bar ? 0 : d->offset_y,
 			.font = d->fontname,
+			.fallback_font = d->fallback_font,
 		},
 		.titlebar = d->titlebar,
 	};

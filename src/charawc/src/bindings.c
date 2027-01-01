@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <pwd.h>
 #include <unistd.h>
 #include <signal.h>
 #include <stdio.h>
@@ -10,6 +11,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include "config.h"
+#include "login.h"
 
 static struct wl_list bindings = { &bindings, &bindings };
 
@@ -54,6 +56,30 @@ chara_argv_copy(char *const *argv)
 	return copy;
 }
 
+/*
+ * What a program started by the compositor sees as its working directory.
+ *
+ * The compositor may itself have been started from anywhere -- a shell in a
+ * project, a VT, a display manager's own directory -- and children would
+ * inherit that, leaving a fresh shell's `pwd` pointing at whatever was going
+ * on when the session began. A session starts in the home directory, and PWD
+ * is set to match so shells that read it do not disagree with getcwd().
+ */
+static void
+enter_home(void)
+{
+	const char *home = getenv("HOME");
+	struct passwd *pw;
+
+	if ((!home || !*home) && (pw = getpwuid(getuid())) && pw->pw_dir && *pw->pw_dir)
+		home = pw->pw_dir;
+	if (!home || *home != '/')
+		return;
+	if (chdir(home) < 0)
+		return;
+	setenv("PWD", home, 1);
+}
+
 pid_t
 chara_spawn_process(char *const *argv, bool stop_on_exit)
 {
@@ -85,6 +111,7 @@ chara_spawn_process(char *const *argv, bool stop_on_exit)
 	(void)parent;
 	(void)stop_on_exit;
 #endif
+	enter_home();
 	execvp(argv[0], argv);
 	dprintf(STDERR_FILENO, "charawc: couldn't execute %s: %s\n", argv[0], strerror(errno));
 	_exit(127);
@@ -138,6 +165,12 @@ binding_handler(void *data, uint32_t time, uint32_t value, uint32_t state)
 	if (state != WL_KEYBOARD_KEY_STATE_PRESSED)
 		return;
 	struct binding *binding = data;
+	/* While the built-in prompt is up, the only binding that may run is
+	 * quit. swc's input mode already consumes the keyboard over the prompt;
+	 * this is the backstop for when the pointer has left that monitor. */
+	if (chara_login_pending() &&
+	    (binding->argv || binding->action.command != cmd_quit))
+		return;
 	if (binding->argv)
 		chara_spawn(binding->argv);
 	else
@@ -162,28 +195,7 @@ chara_binding_remove(uint32_t mods, uint32_t key)
 bool
 chara_binding_install(struct binding *binding)
 {
-	if (!binding)
-		return false;
-	/* Guard against SWC_MOD_ANY shadowing at the API boundary (not only in
-	 * config.c): swc matches oldest-first and removes by exact modifier match,
-	 * so an ANY binding combined with a specific binding on the same key
-	 * would permanently shadow it. */
-	struct binding *existing;
-	wl_list_for_each(existing, &bindings, link) {
-		if (existing->key != binding->key ||
-		    existing->modifiers == binding->modifiers)
-			continue;
-		if (existing->modifiers == (uint32_t)SWC_MOD_ANY ||
-		    binding->modifiers == (uint32_t)SWC_MOD_ANY) {
-			_wrn("binding: refusing overlapping SWC_MOD_ANY on key 0x%x",
-			     binding->key);
-			return false;
-		}
-	}
-	/* Contract with neuswc (libswc/bindings.c): swc_add_binding() appends at
-	 * the tail and swc_remove_binding() removes the head-most exact match.
-	 * Adding first therefore preserves the old binding on failure and removes
-	 * the stale entry on success. */
+	/* Allocate the swc entry first, preserving the old binding on failure. */
 	if (swc_add_binding(SWC_BINDING_KEY, binding->modifiers, binding->key,
 	                    binding_handler, binding) < 0)
 		return false;

@@ -33,7 +33,8 @@ enum cmd {
 	cmd_tile_resize_left, cmd_tile_resize_right,
 	cmd_tile_resize_up, cmd_tile_resize_down,
 	cmd_tile_master, cmd_tile_columns, cmd_tile_rows,
-	cmd_tile_grid, cmd_tile_monocle,
+	cmd_tile_grid, cmd_tile_monocle, cmd_tile_scrolling,
+	cmd_tile_scrolling_toggle,
 	cmd_tile_layout_next, cmd_tile_layout_prev,
 	cmd_tile_master_count, cmd_tile_master_ratio,
 	/*
@@ -41,13 +42,15 @@ enum cmd {
 	 * magnifier, so what is under the pointer does not move with it.
 	 */
 	cmd_zoom, cmd_overview,
+	/* built-in screen/window utilities */
+	cmd_scrshot, cmd_scrshot_region, cmd_menu, cmd_cfg,
 	/* queries */
 	cmd_get_geometry, cmd_get_pid, cmd_get_title, cmd_get_app_id,
 	cmd_get_id, cmd_get_focus, cmd_get_workspace, cmd_get_tiling,
 	cmd_get_screen_geometry, cmd_get_cursor_position,
 	cmd_list_windows, cmd_list_monitors,
 	/* session */
-	cmd_reload, cmd_quit,
+	cmd_reload, cmd_restart, cmd_lock, cmd_quit,
 	cmd_last
 };
 

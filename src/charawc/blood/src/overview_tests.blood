@@ -1,0 +1,66 @@
+/// Property tests for the Blood overview packing port.
+namespace chara_blood
+
+priv fn ov_lcg(seed: u64) -> (u64, u64) {
+    let next = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (next, next >> 33)
+}
+
+test "overview packing stays in bounds, disjoint, and aspect-correct" (seed: u64) {
+    let (s0, _) = ov_lcg(seed + 37)
+    let areas: [Rect; 3] = [
+        Rect { x: -1920, y: -200, width: 1920, height: 1050 },
+        Rect { x: 1920, y: 30, width: 1280, height: 720 },
+        Rect { x: -77, y: 13, width: 1680, height: 960 },
+    ]
+    for round in 0..30 {
+        let (s1, av) = ov_lcg(s0 + round * 97)
+        let (s2, nv) = ov_lcg(s1)
+        let a = areas[av % 3]
+        let n = 1 + (nv % 128).to_u32()
+        let inner = (av % 11).to_i32()
+        let outer = (nv % 31).to_i32()
+        let footer = ((av >> 7) % 25).to_u32()
+        let items: [OvItem; 128] = [OvItem {
+            id: 0, src_width: 1, src_height: 1,
+            rect: Rect { x: 0, y: 0, width: 0, height: 0 },
+        }; 128]
+        let st = s2
+        for i in 0..n.to_u64() {
+            let (sn, w) = ov_lcg(st)
+            st = sn
+            let (sn2, h) = ov_lcg(st)
+            st = sn2
+            items[i] = OvItem {
+                id: i.to_u32() + 1,
+                src_width: 80 + (w % 2000).to_u32(),
+                src_height: 80 + (h % 1500).to_u32(),
+                rect: Rect { x: 0, y: 0, width: 0, height: 0 },
+            }
+        }
+        let scale = ov_arrange(mut items, n, a, inner, outer, footer)
+        assert scale > 0.0 && scale <= 1.0
+        for i in 0..n.to_u64() {
+            let r = items[i].rect
+            assert r.width > 0 && r.height > 0
+            assert r.width <= items[i].src_width && r.height <= items[i].src_height
+            assert r.x >= a.x + outer && r.y >= a.y + outer
+            assert r.x.to_i64() + r.width.to_i64() <= a.x.to_i64() + a.width.to_i64() - outer.to_i64()
+            assert r.y.to_i64() + r.height.to_i64() + footer.to_i64() <=
+                   a.y.to_i64() + a.height.to_i64() - outer.to_i64()
+            if n <= 64 {
+                let err = (r.width.to_f64() * items[i].src_height.to_f64() -
+                           r.height.to_f64() * items[i].src_width.to_f64())
+                let abs_err = if err < 0.0 { -err } else { err }
+                assert abs_err <= std.f64.max(items[i].src_width.to_f64(), items[i].src_height.to_f64())
+            }
+            for j in 0..i {
+                let p = items[j].rect
+                assert (r.x.to_i64() + r.width.to_i64() + inner.to_i64() <= p.x.to_i64() ||
+                        p.x.to_i64() + p.width.to_i64() + inner.to_i64() <= r.x.to_i64() ||
+                        r.y.to_i64() + r.height.to_i64() + footer.to_i64() + inner.to_i64() <= p.y.to_i64() ||
+                        p.y.to_i64() + p.height.to_i64() + footer.to_i64() + inner.to_i64() <= r.y.to_i64())
+            }
+        }
+    }
+}

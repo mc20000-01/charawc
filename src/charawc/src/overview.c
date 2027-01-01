@@ -32,23 +32,13 @@ static struct client *by_id(uint32_t id)
 }
 static bool eligible(const struct client *c)
 {
-	return c->win && !c->hidden && c->scr == overview.screen &&
+	return !c->hidden && c->scr == overview.screen &&
 	    (!config.overview.workspace || c->ws == overview.screen->ws) &&
 	    (config.overview.include_minimized || !c->minimized);
 }
 
-void chara_overview_reset(void)
-{
-	if (overview.screen) {
-		swc_input_mode_end();
-		swc_overview_end();
-	}
-	free(overview.layout);
-	free(overview.draw);
-	memset(&overview, 0, sizeof(overview));
-}
-
-void chara_overview_cancel(void)
+static void
+cancel_overview(bool focus)
 {
 	if (!overview.screen) return;
 	struct screen *screen = overview.screen;
@@ -64,13 +54,19 @@ void chara_overview_cancel(void)
 	swc_overview_end();
 	free(overview.layout); free(overview.draw);
 	overview.layout = NULL; overview.draw = NULL; overview.count = 0;
+	if (!focus) return;
 	if (saved && saved->visible && !saved->minimized) chara_focus(saved);
 	else chara_focus(chara_first_on(screen));
 }
 
+void
+chara_overview_cancel(void)
+{
+	cancel_overview(true);
+}
+
 static bool publish(void)
 {
-	if (!overview.count) return false;
 	for (unsigned i = 0; i < overview.count; ++i)
 		overview.draw[i].highlighted = overview.layout[i].id == overview.selected;
 	return swc_overview_begin(overview.screen->scr, overview.draw, overview.count);
@@ -91,13 +87,8 @@ void chara_overview_refresh(void)
 	wl_list_for_each(c, &wm.clients, link) {
 		if (!eligible(c)) continue;
 		struct swc_rectangle source;
-		if (!swc_window_overview_geometry(c->win, &source) ||
-		    !source.width || !source.height)
+		if (!swc_window_overview_geometry(c->win, &source))
 			source = (struct swc_rectangle){c->x, c->y, c->width, c->height};
-		/* Skip unallocated / zero-size windows so one bad client cannot make
-		 * ov_arrange() or swc_overview_begin() reject the whole batch. */
-		if (!source.width || !source.height)
-			continue;
 		layout[i] = (struct ov_item){ .id = c->id, .src_width = source.width,
 		                             .src_height = source.height };
 		draw[i] = (struct swc_overview_item){ .window = c->win, .source = source,
@@ -106,8 +97,6 @@ void chara_overview_refresh(void)
 		if (c->id == overview.selected) selected_found = true;
 		++i;
 	}
-	n = i;
-	if (!n) goto fail;
 	if (!selected_found) overview.selected = layout[0].id;
 	int gap = config.overview.inner_gap, outer = config.overview.outer_gap;
 	unsigned footer = config.overview.labels ? 24 : 0;
@@ -176,14 +165,14 @@ static void pick(uint32_t id)
 {
 	struct client *c = by_id(id);
 	if (!c) return;
-	chara_overview_cancel();
+	cancel_overview(false);
 	if (c->scr) {
 		wm.scr = c->scr;
-		chara_ws_go_to(c->scr, c->ws);
+		chara_ws_go_to_quiet(c->scr, c->ws);
 	}
 	if (c->minimized) chara_restore(c);
+	chara_focus_hover(c);
 	swc_window_raise(c->win);
-	chara_focus(c);
 }
 static void motion(void *data, int32_t x, int32_t y)
 {

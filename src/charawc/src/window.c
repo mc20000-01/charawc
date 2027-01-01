@@ -1,4 +1,3 @@
-#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -6,9 +5,10 @@
 #include <linux/input-event-codes.h>
 
 #include "config.h"
+#include "login.h"
+#include "session.h"
 
 static const struct swc_window_handler win_handler;
-static const struct swc_window_handler null_win_handler = { 0 };
 
 /* Defined with the rest of the drag handling, below. */
 static void drag_forget(const struct client *);
@@ -29,20 +29,16 @@ chara_client_label(const struct client *c, char *out, size_t size)
 	}
 }
 
-/* Lowest ordinal not currently taken by another window of the same name.
- * Returns 0 only if every ordinal in [1, UINT_MAX) is exhausted. */
+/* Lowest ordinal not currently taken by another window of the same name. */
 static unsigned
 next_ordinal(const char *name, const struct client *self)
 {
-	for (unsigned n = 1; n < UINT_MAX; ++n) {
+	for (unsigned n = 1; n < 1024; ++n) {
 		struct client *c;
 		bool taken = false;
-		wl_list_for_each(c, &wm.clients, link) {
-			if (c != self && c->ordinal == n && !strcmp(c->name, name)) {
+		wl_list_for_each(c, &wm.clients, link)
+			if (c != self && c->ordinal == n && !strcmp(c->name, name))
 				taken = true;
-				break;
-			}
-		}
 		if (!taken)
 			return n;
 	}
@@ -79,7 +75,7 @@ chara_lookup(const char *selector)
 	if (colon) {
 		char *end;
 		unsigned long n = strtoul(colon + 1, &end, 10);
-		if (*end || !n || n > UINT_MAX)
+		if (*end || !n)
 			return NULL;
 		ordinal = (unsigned)n;
 	}
@@ -110,8 +106,7 @@ chara_active_screen(void)
 	int32_t x, y;
 
 	if (swc_cursor_position(&x, &y)) {
-		struct screen *s = chara_screen_at(chara_fixed_to_int(x),
-		                                   chara_fixed_to_int(y));
+		struct screen *s = chara_screen_at(x / 256, y / 256);
 		if (s)
 			return s;
 	}
@@ -162,8 +157,8 @@ chara_forget_focus(const struct client *c, const struct screen *keep)
 			s->focus = NULL;
 }
 
-void
-chara_focus(struct client *c)
+static void
+focus_common(struct client *c, bool raise)
 {
 	/* Asking where the pointer is costs a call into swc, and this runs on
 	 * every enter; there is only something to ask about during an overview. */
@@ -189,11 +184,31 @@ chara_focus(struct client *c)
 			chara_decorate(c, true);
 	}
 	swc_window_focus(c ? c->win : NULL);
-	/* In monocle every window is the same rectangle, so focusing one that is
-	 * behind another has to bring it forward; otherwise cycling through them
-	 * changes nothing you can see. */
-	if (c && chara_tiling_focus_raises(c))
+	/* Monocle overlaps every window, so focusing one that is behind another
+	 * has to bring it forward. Floating and maximized windows can also overlap
+	 * exactly; a programmatic focus (overview, workspace switch, focus step)
+	 * must raise them too, or the window that just took focus is still hidden
+	 * under the one that had it. Pointer hover must not raise unless the
+	 * configuration asks for it. */
+	if (raise && c && chara_tiling_focus_raises(c))
 		swc_window_raise(c->win);
+	else if (raise && c && !c->tiled)
+		swc_window_raise(c->win);
+}
+
+void
+chara_focus(struct client *c)
+{
+	focus_common(c, true);
+	/* On a scrolling workspace the columns can be wider than the screen, so
+	 * focusing one that is off to the side has to bring it into view. */
+	chara_tiling_reveal(c);
+}
+
+void
+chara_focus_hover(struct client *c)
+{
+	focus_common(c, false);
 }
 
 static bool
@@ -206,10 +221,9 @@ struct client *
 chara_first_on(struct screen *s)
 {
 	struct client *c;
+
 	struct client *best = NULL;
 
-	if (!s)
-		return NULL;
 	if (s->focus && on_workspace(s->focus, s))
 		return s->focus;
 	/* The window used last, not the one opened first: a window that closes
@@ -275,8 +289,8 @@ chara_focus_step(int direction)
 
 /* ----------------------------------------------------------- workspaces */
 
-void
-chara_ws_go_to(struct screen *s, uint8_t ws)
+static void
+ws_go_to(struct screen *s, uint8_t ws, bool focus)
 {
 	if (!s || ws < 1 || ws > CHARA_WORKSPACES || ws == s->ws)
 		return;
@@ -287,7 +301,20 @@ chara_ws_go_to(struct screen *s, uint8_t ws)
 		swc_workspace_set_active(s->scr, ws);
 	chara_tiling_dirty(s, ws);
 	chara_sync_windows();
-	chara_focus(chara_first_on(s));
+	if (focus)
+		chara_focus(chara_first_on(s));
+}
+
+void
+chara_ws_go_to(struct screen *s, uint8_t ws)
+{
+	ws_go_to(s, ws, true);
+}
+
+void
+chara_ws_go_to_quiet(struct screen *s, uint8_t ws)
+{
+	ws_go_to(s, ws, false);
 }
 
 void
@@ -384,8 +411,7 @@ chara_window_changed(struct client *c)
 	struct swc_rectangle g;
 	if (!c) return;
 	if (!c->tiled && !c->fullscreen && !c->maximized &&
-	    swc_window_get_geometry(c->win, &g) && g.width && g.height)
-		chara_place(c, g);
+	    swc_window_get_geometry(c->win, &g)) chara_place(c, g);
 }
 
 void
@@ -591,31 +617,23 @@ chara_bring_up(struct client *c)
 
 /* ---------------------------------------------------------------- rules */
 
-static bool
+static void
 apply_rule(struct client *c)
 {
 	struct rule *r, *match = NULL;
-	const char *app_id = c->win ? c->win->app_id : NULL;
+	const char *app_id = c->win->app_id;
 
 	if (!app_id)
-		return false;
+		return;
 	wl_list_for_each(r, &config.rules, link)
 		if (!strcmp(r->app_id, app_id))
 			match = r;
 	if (!match)
-		return false;
+		return;
 
 	if (match->name[0] && strcmp(c->name, match->name)) {
-		unsigned ordinal = next_ordinal(match->name, c);
-		if (ordinal) {
-			snprintf(c->name, sizeof(c->name), "%s", match->name);
-			c->ordinal = ordinal;
-		} else {
-			_wrn("rule '%s': ordinal space exhausted; leaving window #%u unnamed",
-			     match->name, c->id);
-			c->name[0] = '\0';
-			c->ordinal = 0;
-		}
+		snprintf(c->name, sizeof(c->name), "%s", match->name);
+		c->ordinal = next_ordinal(c->name, c);
 	}
 	c->movable = match->movable;
 	c->resizable = match->resizable;
@@ -638,7 +656,7 @@ apply_rule(struct client *c)
 	if (match->has_pinned)
 		chara_set_pinned(c, match->pinned);
 	if (c->fullscreen || c->maximized)
-		return true;
+		return;
 
 	struct swc_rectangle g = { c->x, c->y, c->width, c->height };
 	if (match->width) {
@@ -657,35 +675,8 @@ apply_rule(struct client *c)
 	 * is kept for wherever it ends up when it is not tiled. */
 	c->floating = g;
 	if (c->tiled)
-		return true;
+		return;
 	chara_place(c, g);
-	return true;
-}
-
-void
-chara_reapply_rules(void)
-{
-	struct client *c;
-
-	/* Reset rule-derived state across every client before re-applying so
-	 * removed rules stop taking effect (including tile_ruled) and recomputed
-	 * ordinals never collide with stale ones. */
-	wl_list_for_each(c, &wm.clients, link) {
-		c->name[0] = '\0';
-		c->ordinal = 0;
-		c->movable = true;
-		c->resizable = true;
-		c->titlebar = true;
-		c->tile_ruled = false;
-	}
-	wl_list_for_each(c, &wm.clients, link) {
-		if (!c->win)
-			continue;
-		if (!apply_rule(c)) {
-			swc_window_set_movable(c->win, c->movable);
-			swc_window_set_resizable(c->win, c->resizable);
-		}
-	}
 }
 
 /* --------------------------------------------------------- swc callbacks */
@@ -695,6 +686,7 @@ on_title(void *data)
 {
 	struct client *c = data;
 	chara_decorate(c, wm.cur == c);
+	chara_session_apply(c);
 }
 
 static void
@@ -702,6 +694,7 @@ on_app_id(void *data)
 {
 	struct client *c = data;
 	apply_rule(c);
+	chara_session_apply(c);
 	chara_decorate(c, wm.cur == c);
 }
 
@@ -718,7 +711,7 @@ on_entered(void *data)
 		return;
 	if (c->scr)
 		wm.scr = c->scr;
-	chara_focus(c);
+	chara_focus_hover(c);
 	if (config.values.raise_on_hover)
 		swc_window_raise(c->win);
 }
@@ -738,6 +731,7 @@ on_destroy(void *data)
 		wm.grab.client = NULL;
 	}
 	drag_forget(c);
+	chara_login_forget_client(c);
 	if (wm.running) chara_tiling_forget(c);
 	chara_forget_focus(c, NULL);
 	if (wm.cur == c)
@@ -917,16 +911,13 @@ chara_new_window(struct swc_window *win)
 	struct client *c = calloc(1, sizeof(*c));
 	struct screen *s = chara_active_screen();
 
-	if (!c) {
-		_wrn("couldn't allocate a window");
-		swc_window_set_handler(win, &null_win_handler, NULL);
-		swc_window_close(win);
-		return;
-	}
+	if (!c)
+		_err(1, "couldn't allocate a window");
 
 	win->motion_throttle_ms = CHARA_MOTION_THROTTLE_MS;
 	win->min_width = 1;
 	win->min_height = 1;
+	swc_window_set_opacity(win, config.values.opacity);
 
 	c->win = win;
 	c->scr = s;
@@ -961,8 +952,17 @@ chara_new_window(struct swc_window *win)
 	 * about it. */
 	if (!c->tile_ruled && chara_tiling_ws_enabled(s, c->ws))
 		chara_tiling_set(c, true);
+	/* Before login nothing client-owned may be on screen; the window is kept
+	 * and shown when the prompt is passed. */
+	if (chara_login_pending()) {
+		c->hidden = true;
+		chara_login_hold_window(c);
+		chara_sync_windows();
+		return;
+	}
 	swc_window_show(win);
 	chara_focus(c);
+	chara_session_apply(c);
 	chara_overview_refresh();
 }
 
@@ -982,7 +982,7 @@ client_at_pointer(void)
 
 	if (!swc_cursor_position(&x, &y))
 		return NULL;
-	if (!(win = swc_window_at(chara_fixed_to_int(x), chara_fixed_to_int(y))))
+	if (!(win = swc_window_at(x / 256, y / 256)))
 		return NULL;
 	wl_list_for_each(c, &wm.clients, link)
 		if (c->win == win)
@@ -1049,8 +1049,7 @@ drag_motion(void *data, uint32_t time, int32_t x, int32_t y)
 
 	if (!drag.resize) {
 		struct swc_rectangle cell;
-		struct client *over = chara_tiling_at(chara_fixed_to_int(x),
-		                                      chara_fixed_to_int(y), &cell);
+		struct client *over = chara_tiling_at(x / 256, y / 256, &cell);
 
 		if (!over || over == drag.client) {
 			if (drag.outlined)
@@ -1069,8 +1068,7 @@ drag_motion(void *data, uint32_t time, int32_t x, int32_t y)
 		return;
 	}
 	{
-		int32_t dx = chara_fixed_to_int(x - drag.x);
-		int32_t dy = chara_fixed_to_int(y - drag.y);
+		int32_t dx = (x - drag.x) / 256, dy = (y - drag.y) / 256;
 
 		if (!dx && !dy)
 			return;
@@ -1080,8 +1078,8 @@ drag_motion(void *data, uint32_t time, int32_t x, int32_t y)
 		 * would otherwise run up a debt and jump when the pointer came
 		 * back the other way.
 		 */
-		drag.x += wl_fixed_from_int(dx);
-		drag.y += wl_fixed_from_int(dy);
+		drag.x += dx * 256;
+		drag.y += dy * 256;
 		if (dx)
 			chara_tiling_resize_dir(drag.client, drag.horizontal,
 			    drag.horizontal == TILE_RIGHT ? dx : -dx);
@@ -1105,16 +1103,12 @@ drag_begin(struct client *c, bool resize)
 	drag.y = y;
 	/* Which fences a resize moves: the ones the pointer started nearest,
 	 * one per axis, so a drag near a corner moves both. */
-	drag.horizontal = chara_fixed_to_int(x) < c->x + (int32_t)c->width / 2
+	drag.horizontal = x / 256 < c->x + (int32_t)c->width / 2
 	    ? TILE_LEFT : TILE_RIGHT;
-	drag.vertical = chara_fixed_to_int(y) < c->y + (int32_t)c->height / 2
+	drag.vertical = y / 256 < c->y + (int32_t)c->height / 2
 	    ? TILE_UP : TILE_DOWN;
 	drag.active = swc_pointer_grab_begin(drag_motion, NULL);
-	if (!drag.active) {
-		memset(&drag, 0, sizeof(drag));
-		return;
-	}
-	if (resize)
+	if (drag.active && resize)
 		swc_set_cursor(SWC_CURSOR_ALL_RESIZE);
 }
 
@@ -1147,8 +1141,7 @@ move_handler(void *data, uint32_t time, uint32_t value, uint32_t state)
 
 			drag_end();
 			if (dragged && swc_cursor_position(&x, &y))
-				chara_tiling_drop_at(dragged, chara_fixed_to_int(x),
-				                     chara_fixed_to_int(y));
+				chara_tiling_drop_at(dragged, x / 256, y / 256);
 			return;
 		}
 		end_grab(false);
@@ -1195,11 +1188,111 @@ resize_handler(void *data, uint32_t time, uint32_t value, uint32_t state)
 	swc_window_begin_resize(c->win, SWC_WINDOW_EDGE_AUTO);
 }
 
+/* 0 is wl_pointer_axis's vertical scroll, the one a desktop scrolls with. */
+#define CHARA_AXIS_VERTICAL 0
+
+/*
+ * The wheel on a scrolling workspace moves the columns sideways instead of
+ * going to the client underneath. Everywhere else the event is forwarded
+ * untouched, so applications keep their own scrolling.
+ */
+static void
+wheel_handler(void *data, uint32_t time, uint32_t axis, int32_t value120)
+{
+	struct screen *s = NULL;
+	int32_t x, y;
+
+	(void)data;
+	if (swc_cursor_position(&x, &y))
+		s = chara_screen_at(x / 256, y / 256);
+	if (s && s->ws >= 1 && s->ws <= CHARA_WORKSPACES &&
+	    s->tiles[s->ws].layout == TILE_SCROLLING) {
+		/* One notch (120 units) moves 60 pixels, a comfortable half
+		 * column at the default width. */
+		int32_t pixels = (int32_t)(((int64_t)value120 * 60) / 120);
+
+		if (!pixels)
+			pixels = value120 > 0 ? 1 : -1;
+		chara_tiling_scroll(s, pixels);
+		return;
+	}
+	swc_pointer_send_axis(time, axis, value120);
+}
+
+/*
+ * Touchpad swipes.
+ *
+ * Sideways, they move the columns of a niri workspace under the fingers; up
+ * or down they change workspace once the swipe has gone far enough. How many
+ * fingers and how far are configurable (input.swipe_fingers and
+ * input.swipe_threshold); shorter swipes do nothing, so resting a hand on the
+ * pad does not switch anything.
+ */
+
+static struct {
+	bool active;
+	bool scrolled;
+	struct screen *screen;
+	int32_t total_x, total_y;
+} swipe;
+
+static void
+swipe_handler(void *data, enum swc_gesture_phase phase, uint32_t fingers,
+              int32_t dx, int32_t dy)
+{
+	struct screen *s;
+
+	(void)data;
+	if (!config.input.swipe_fingers ||
+	    fingers < config.input.swipe_fingers || chara_login_pending())
+		return;
+	if (phase == SWC_GESTURE_BEGIN) {
+		swipe.active = true;
+		swipe.scrolled = false;
+		swipe.screen = chara_active_screen();
+		swipe.total_x = swipe.total_y = 0;
+		return;
+	}
+	if (!swipe.active)
+		return;
+	s = swipe.screen;
+	swipe.total_x += dx;
+	swipe.total_y += dy;
+	if (phase == SWC_GESTURE_UPDATE) {
+		if (!s || s->ws < 1 || s->ws > CHARA_WORKSPACES ||
+		    s->tiles[s->ws].layout != TILE_SCROLLING)
+			return;
+		if (abs(swipe.total_x) <= abs(swipe.total_y))
+			return;
+		/* The content follows the fingers: swiping left moves it left,
+		 * which brings the columns to the right into view. */
+		chara_tiling_scroll(s, -dx);
+		swipe.scrolled = true;
+		return;
+	}
+	/* End: settle on a column, or change workspace if this was a tall swipe. */
+	if (s && swipe.scrolled)
+		chara_tiling_scroll_snap(s);
+	else if (s && abs(swipe.total_y) > abs(swipe.total_x) &&
+	         abs(swipe.total_y) >= config.input.swipe_threshold) {
+		uint8_t ws = s->ws;
+
+		if (swipe.total_y < 0)
+			ws = ws >= CHARA_WORKSPACES ? 1 : (uint8_t)(ws + 1);
+		else
+			ws = ws <= 1 ? CHARA_WORKSPACES : (uint8_t)(ws - 1);
+		chara_ws_go_to(s, ws);
+	}
+	swipe.active = false;
+	swipe.screen = NULL;
+	swipe.scrolled = false;
+}
+
 void
 chara_bind_mouse(uint32_t mod)
 {
 	static uint32_t bound;
-	static bool have_bound;
+	static bool have_bound, have_wheel, have_gesture;
 
 	/* swc_add_binding only ever appends, so the pair installed by the last
 	 * call has to go first. Without that a reload leaves another pair behind
@@ -1208,24 +1301,29 @@ chara_bind_mouse(uint32_t mod)
 	 * binding mid-press releases it, which is what the handlers expect --
 	 * and also why a reload that kept the same mod leaves the pair alone
 	 * rather than cutting short a drag that is under way. */
+	/* Gestures are independent of the modifier and of reloads. */
+	/* One wildcard handler; the finger count is checked against the live
+	 * configuration so a reload can change it. */
+	if (!have_gesture) {
+		swc_add_gesture_binding(0, swipe_handler, NULL);
+		have_gesture = true;
+	}
 	if (have_bound && bound == mod)
 		return;
 	if (have_bound) {
 		swc_remove_binding(SWC_BINDING_BUTTON, bound, BTN_LEFT);
 		swc_remove_binding(SWC_BINDING_BUTTON, bound, BTN_RIGHT);
-		have_bound = false;
 	}
-	if (swc_add_binding(SWC_BINDING_BUTTON, mod, BTN_LEFT, move_handler, NULL) < 0) {
-		_wrn("couldn't bind mod+left-click move");
-		return;
-	}
-	if (swc_add_binding(SWC_BINDING_BUTTON, mod, BTN_RIGHT, resize_handler, NULL) < 0) {
-		swc_remove_binding(SWC_BINDING_BUTTON, mod, BTN_LEFT);
-		_wrn("couldn't bind mod+right-click resize");
-		return;
-	}
+	swc_add_binding(SWC_BINDING_BUTTON, mod, BTN_LEFT, move_handler, NULL);
+	swc_add_binding(SWC_BINDING_BUTTON, mod, BTN_RIGHT, resize_handler, NULL);
 	bound = mod;
 	have_bound = true;
+	/* Independent of the modifier, and installed once: adding it again on
+	 * every reload would leave the old handlers behind. */
+	if (!have_wheel) {
+		swc_add_axis_binding(0, CHARA_AXIS_VERTICAL, wheel_handler, NULL);
+		have_wheel = true;
+	}
 }
 
 /* --------------------------------------------------------------- actions */

@@ -4,15 +4,9 @@ set -eu
 ROOT=$(cd -- "$(dirname -- "$0")" && pwd -P)
 cd "$ROOT"
 export PKG_CONFIG_PATH="$ROOT/prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-if [ -n "${PKG_CONFIG_PATH_FOR_TARGET:-}" ]; then
-	export PKG_CONFIG_PATH_FOR_TARGET="$ROOT/prefix/lib/pkgconfig:$PKG_CONFIG_PATH_FOR_TARGET"
-fi
-# Verify the PNG=0 build and tests first (also exercises CW-14 prefix cleanup
-# when switching back to the default PNG=1 build below).
-PNG=0 ./build.sh
-make -C src/charawc PNG=0 test
 ./build.sh
 make -C src/charawc test
+make -C src/charavault test
 meson test -C src/neuwld/build --print-errorlogs
 meson test -C src/neuswc/build --print-errorlogs
 

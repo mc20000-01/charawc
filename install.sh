@@ -7,7 +7,8 @@
 # Everything charaWC needs lives under one directory:
 #
 #   ~/.config/charawc/config.lua       your configuration
-#   ~/.config/charawc/built/           charawc, charactl, charabar
+#   ~/.config/charawc/built/           charawc, charactl, charabar, charanotif, charavault
+#   ~/.config/charawc/built/charavault-extension/  load this unpacked in Chromium/Helium
 #   ~/.config/charawc/log/             session and run logs
 #   ~/.config/charawc/charawc.desktop  session entry
 #
@@ -23,19 +24,36 @@ BUILT=$CONFIG_DIR/built
 DESKTOP=$CONFIG_DIR/charawc.desktop
 SESSION=$BUILT/charawc-session
 
+EXT_ID=logeeoblomiiofbaclaalcgaclcpcllj
+NATIVE_MANIFEST=org.charawc.charavault.json
+CFG_BASE=${XDG_CONFIG_HOME:-$HOME/.config}
+DATA_BASE=${XDG_DATA_HOME:-$HOME/.local/share}
+APPS_DIR=$DATA_BASE/applications
+
 if [ "${1:-}" = "--uninstall" ]; then
 	rm -rf -- "$BUILT"
 	rm -f -- "$DESKTOP"
-	echo "removed $BUILT and $DESKTOP"
-	echo "your config.lua was left alone"
+	rm -f -- "$APPS_DIR/charavault.desktop"
+	rm -f -- "$CFG_BASE/chromium/NativeMessagingHosts/$NATIVE_MANIFEST" \
+		"$CFG_BASE/net.imput.helium/NativeMessagingHosts/$NATIVE_MANIFEST"
+	echo "removed $BUILT, $DESKTOP, $APPS_DIR/charavault.desktop and the charaVault native messaging manifests"
+	echo "your config.lua, ~/.config/charavault and ~/.local/share/charavault were left alone"
 	exit 0
 fi
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
-	awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print} NR>1 && !/^#/ {exit}' "$0"
+	sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
 	exit 0
 fi
 
-for binary in src/charawc/charawc src/charawc/charactl src/charabar/charabar; do
+# Always install from the latest sources, not from a stale build.
+if [ "${CHARAWC_NO_BUILD:-0}" != 1 ]; then
+	if ! env -u PKG_CONFIG_PATH -u LD_LIBRARY_PATH "$ROOT/build.sh"; then
+		echo "install.sh: build failed" >&2
+		exit 1
+	fi
+fi
+
+for binary in src/charawc/charawc src/charawc/charactl src/charabar/charabar src/charanotif/charanotif src/charavault/charavault; do
 	if [ ! -x "$ROOT/$binary" ]; then
 		echo "install.sh: $binary is missing; run ./build.sh first" >&2
 		exit 1
@@ -50,6 +68,67 @@ mkdir -p "$BUILT" "$BUILT/lib" "$CONFIG_DIR/log"
 install -m 755 "$ROOT/src/charawc/charawc"  "$BUILT/charawc"
 install -m 755 "$ROOT/src/charawc/charactl" "$BUILT/charactl"
 install -m 755 "$ROOT/src/charabar/charabar" "$BUILT/charabar"
+install -m 755 "$ROOT/src/charanotif/charanotif" "$BUILT/charanotif"
+install -m 755 "$ROOT/src/charavault/charavault" "$BUILT/charavault"
+rm -rf -- "$BUILT/charavault-extension"
+mkdir -p "$BUILT/charavault-extension"
+cp -R -- "$ROOT/src/charavault/extension/." "$BUILT/charavault-extension/"
+
+# Native messaging host for the Chromium/Helium charaVault extension. The
+# extension ID comes from the fixed key in extension/manifest.json.
+cat > "$BUILT/$NATIVE_MANIFEST" <<NATIVE_HOST
+{
+  "name": "org.charawc.charavault",
+  "description": "charaVault native messaging bridge",
+  "path": "$BUILT/charavault",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://$EXT_ID/"]
+}
+NATIVE_HOST
+chmod 644 "$BUILT/$NATIVE_MANIFEST"
+for hostdir in "$CFG_BASE/chromium/NativeMessagingHosts" "$CFG_BASE/net.imput.helium/NativeMessagingHosts"; do
+	mkdir -p "$hostdir"
+	install -m 644 "$BUILT/$NATIVE_MANIFEST" "$hostdir/$NATIVE_MANIFEST"
+done
+
+# Launcher entry for charaVault, beside the charaWC Config Editor entry.
+# The built-in app launcher reads .desktop files from ~/.local/share/applications.
+mkdir -p "$APPS_DIR"
+case $BUILT in
+	"$HOME"/*)
+		EXEC_VAULT="sh -c \"~/${BUILT#"$HOME"/}/charavault\""
+		;;
+	*)
+		EXEC_VAULT="\"$BUILT/charavault\""
+		;;
+esac
+cat > "$APPS_DIR/charavault.desktop" <<VAULT_DESKTOP
+[Desktop Entry]
+Type=Application
+Name=charaVault
+Comment=Password manager, Vaultwarden sync and fake security key
+Exec=$EXEC_VAULT
+Icon=$BUILT/charavault-extension/icons/icon128.png
+Terminal=false
+Categories=Utility;Security;
+Keywords=charavault;vault;passwords;vaultwarden;passkey;security key;keepassxc;
+VAULT_DESKTOP
+chmod 644 "$APPS_DIR/charavault.desktop"
+# Keep the Config Editor visible too when its binary exists and has no entry yet.
+if [ -x "$HOME/.local/bin/charawc-editor" ] && [ ! -f "$APPS_DIR/charawc-editor.desktop" ]; then
+	cat > "$APPS_DIR/charawc-editor.desktop" <<'EDITOR_DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=charaWC Config Editor
+Comment=Live-edit ~/.config/charawc/config.lua
+Exec=sh -c "~/.local/bin/charawc-editor"
+Icon=preferences-system
+Terminal=false
+Categories=Settings;System;
+Keywords=charawc;config;lua;wayland;compositor;
+EDITOR_DESKTOP
+	chmod 644 "$APPS_DIR/charawc-editor.desktop"
+fi
 
 # charawc links against libraries that exist only in this tree's ./prefix, and
 # its runpath looks beside itself first. Without copying them, moving or
@@ -60,9 +139,18 @@ while IFS= read -r lib; do
 	install -m 755 -- "$(readlink -f -- "$lib")" "$BUILT/lib/$(basename -- "$lib")"
 	copied=$((copied + 1))
 done <<EOF
-$(ldd "$ROOT/src/charawc/charawc" 2>/dev/null |
+$(LD_LIBRARY_PATH="$ROOT/prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$ROOT/src/charawc/charawc" 2>/dev/null |
   sed -n "s|.* => \($ROOT/prefix/lib/.*\) (0x[0-9a-f]*)\$|\1|p")
 EOF
+# Fallback: copy any unresolved build-tree libs that exist in prefix.
+for name in libswc.so libspng.so libspng.so.0; do
+	lib="$ROOT/prefix/lib/$name"
+	[ -f "$lib" ] || continue
+	dest="$BUILT/lib/$(basename -- "$lib")"
+	[ -f "$dest" ] && continue
+	install -m 755 -- "$(readlink -f -- "$lib")" "$dest"
+	copied=$((copied + 1))
+done
 if [ "$copied" -eq 0 ]; then
 	echo "install.sh: warning: no build-tree libraries were found to copy;" >&2
 	echo "  the installed session may depend on $ROOT staying in place" >&2
@@ -90,7 +178,7 @@ logdir=$(dirname -- "$built")/log
 log=$logdir/session.log
 mkdir -p -- "$logdir"
 
-# charaWC starts charabar by name.
+# charaWC starts charabar/charanotif by name.
 PATH="$built:$PATH"
 export PATH
 export XDG_CURRENT_DESKTOP=charaWC
@@ -163,11 +251,24 @@ exec dbus-run-session -- "$launch" -- "$charawc" >> "$log" 2>&1
 SESSION_SCRIPT
 chmod 755 "$SESSION"
 
+# Keep the entry home-independent: when the session lives under $HOME, write
+# the path with a leading ~ so the shell expands it at launch, rather than
+# baking in an absolute path that breaks if the home directory moves.
+# (Exec does not expand $HOME itself.)
+case $SESSION in
+	"$HOME"/*)
+		exec_line="sh -c \"~/${SESSION#"$HOME"/}\""
+		;;
+	*)
+		exec_line="\"$SESSION\""
+		;;
+esac
+
 cat > "$DESKTOP" <<DESKTOP_ENTRY
 [Desktop Entry]
 Name=charaWC
 Comment=charaWC Wayland compositor
-Exec="$SESSION"
+Exec=$exec_line
 Type=Application
 DesktopNames=charaWC
 DESKTOP_ENTRY
@@ -175,9 +276,14 @@ chmod 644 "$DESKTOP"
 
 # charawc owns the starter configuration, so that a first run from the build
 # tree seeds the same file this does. It never overwrites an existing one.
-"$BUILT/charawc" --write-config
+LD_LIBRARY_PATH="$BUILT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$BUILT/charawc" --write-config
 
 echo "installed into $CONFIG_DIR"
+echo "charaVault:"
+echo "  app launcher entry: $APPS_DIR/charavault.desktop"
+echo "  run $BUILT/charavault"
+echo "  load $BUILT/charavault-extension as an unpacked extension in Chromium/Helium"
+echo "  (chrome://extensions -> Developer mode -> Load unpacked)"
 echo
 echo "swc-launch must be setuid root to start a session:"
 echo "  sudo install -m 4755 -o root -g root \\"

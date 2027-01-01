@@ -14,7 +14,4 @@ struct ov_item {
 };
 double ov_arrange(struct ov_item *, unsigned n, struct swc_rectangle area,
                   int32_t inner, int32_t outer, uint32_t footer);
-
-/* Implemented in overview.c: unconditionally clears overview state (for tests). */
-void chara_overview_reset(void);
 #endif

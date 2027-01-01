@@ -1,3 +1,4 @@
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -21,9 +22,6 @@
 #if LUA_VERSION_NUM < 502
 #error charawc requires Lua 5.2 or newer
 #endif
-
-_Static_assert(BAR_WORKSPACES_COUNT_MAX == CHARA_WORKSPACES,
-               "BAR_WORKSPACES_COUNT_MAX must match CHARA_WORKSPACES");
 
 /* Parsing runs as a protected Lua call. Attach allocations to their owner
  * before any later Lua call can throw, so failure cleans up like success. */
@@ -129,15 +127,13 @@ one_of(lua_State *L, int index, const char *path, const char *const *choices)
 }
 
 static uint32_t
-color(lua_State *L, int index, const char *path, bool allow_alpha)
+color(lua_State *L, int index, const char *path)
 {
 	const char *s = string(L, index, path, false);
 	size_t n = strlen(s);
 	uint32_t value = 0;
 	if (*s != '#' || (n != 7 && n != 9))
-		luaL_error(L, "%s: expected %s", path,
-		           allow_alpha ? "#RRGGBB or #AARRGGBB"
-		                       : "#RRGGBB or opaque #FFRRGGBB");
+		luaL_error(L, "%s: expected #RRGGBB or #AARRGGBB", path);
 	for (++s; *s; ++s) {
 		unsigned digit;
 		if (*s >= '0' && *s <= '9') digit = *s - '0';
@@ -146,10 +142,7 @@ color(lua_State *L, int index, const char *path, bool allow_alpha)
 		else return luaL_error(L, "%s: invalid hexadecimal color", path);
 		value = (value << 4) | digit;
 	}
-	value = n == 7 ? value | 0xff000000 : value;
-	if (!allow_alpha && (value >> 24) != 255)
-		luaL_error(L, "%s: must be opaque", path);
-	return value;
+	return n == 7 ? value | 0xff000000 : value;
 }
 
 static void
@@ -299,6 +292,7 @@ default_bindings(struct config *cfg)
 	    !default_binding(cfg, "mod+Tab", cmd_overview, 0, NULL) ||
 	    !default_binding(cfg, "mod+shift+Tab", cmd_focus_prev, 0, NULL) ||
 	    !default_binding(cfg, "mod+shift+r", cmd_reload, 0, NULL) ||
+	    !default_binding(cfg, "mod+ctrl+r", cmd_restart, 0, NULL) ||
 	    !default_binding(cfg, "mod+shift+e", cmd_quit, 0, NULL) ||
 	    !default_binding(cfg, "mod+t", cmd_tile, 0, NULL) ||
 	    !default_binding(cfg, "mod+space", cmd_tile_layout_next, 0, NULL) ||
@@ -352,8 +346,7 @@ parse_rules(lua_State *L, struct config *cfg, int index)
 		r->resizable = true;
 		wl_list_insert(cfg->rules.prev, &r->link);
 
-		if (!field(L, t, "app_id"))
-			luaL_error(L, "%s: app_id is required", path);
+		lua_getfield(L, t, "app_id");
 		const char *app = string(L, -1, path, false);
 		if (strlen(app) >= sizeof(r->app_id))
 			luaL_error(L, "%s.app_id: maximum %d bytes", path,
@@ -373,8 +366,8 @@ parse_rules(lua_State *L, struct config *cfg, int index)
 			if (strlen(id) >= sizeof(r->name))
 				luaL_error(L, "%s.id: maximum %d bytes", path,
 				           (int)sizeof(r->name) - 1);
-			if (strpbrk(id, "#: \t\r\n"))
-				luaL_error(L, "%s.id: '#', ':', and whitespace are not allowed", path);
+			if (*id == '#' || strchr(id, ':'))
+				luaL_error(L, "%s.id: '#' and ':' are reserved", path);
 			strcpy(r->name, id);
 			lua_pop(L, 1);
 		}
@@ -491,21 +484,14 @@ parse_monitors(lua_State *L, struct config *cfg, int index)
 			if (!strcmp(other->name, m->name))
 				luaL_error(L, "%s.name: duplicate monitor", path);
 		}
-		bool has_x = false, has_y = false;
-		if (field(L, t, "x")) {
-			snprintf(member, sizeof(member), "%s.x", path);
-			m->x = integer(L, -1, member, -32768, 32767);
-			has_x = true;
-			lua_pop(L, 1);
-		}
-		if (field(L, t, "y")) {
-			snprintf(member, sizeof(member), "%s.y", path);
-			m->y = integer(L, -1, member, -32768, 32767);
-			has_y = true;
-			lua_pop(L, 1);
-		}
-		m->has_pos = has_x || has_y;
+		lua_getfield(L, t, "x");
+		snprintf(member, sizeof(member), "%s.x", path);
+		m->x = integer(L, -1, member, -32768, 32767);
 		lua_pop(L, 1);
+		lua_getfield(L, t, "y");
+		snprintf(member, sizeof(member), "%s.y", path);
+		m->y = integer(L, -1, member, -32768, 32767);
+		lua_pop(L, 2);
 	}
 }
 
@@ -526,10 +512,10 @@ parse_rings(lua_State *L, struct config *cfg, int index)
 		FIELDS(L, t, path, "width", "focused", "unfocused");
 
 		struct ring *ring = &cfg->values.rings[i - 1];
-		*ring = (struct ring){ 1, 0xfffabd2f, 0xff3c3836 };
+		*ring = (struct ring){ 1, 0xffdfb7eb, 0xff2a2633 };
 		if (field(L, t, "width")) { ring->width = integer(L, -1, path, 0, 64); lua_pop(L, 1); }
-		if (field(L, t, "focused")) { ring->focused = color(L, -1, path, true); lua_pop(L, 1); }
-		if (field(L, t, "unfocused")) { ring->unfocused = color(L, -1, path, true); lua_pop(L, 1); }
+		if (field(L, t, "focused")) { ring->focused = color(L, -1, path); lua_pop(L, 1); }
+		if (field(L, t, "unfocused")) { ring->unfocused = color(L, -1, path); lua_pop(L, 1); }
 		lua_pop(L, 1);
 	}
 }
@@ -546,8 +532,8 @@ parse_title(lua_State *L, struct config *cfg, int index)
 	       "align", "foreground", "background", "padding", "offset_x", "offset_y");
 
 	if (field(L, index, "enabled")) { d->enabled = boolean(L, -1, "appearance.title.enabled"); lua_pop(L, 1); }
-	if (field(L, index, "foreground")) { d->foreground = color(L, -1, "appearance.title.foreground", true); lua_pop(L, 1); }
-	if (field(L, index, "background")) { d->background = color(L, -1, "appearance.title.background", true); lua_pop(L, 1); }
+	if (field(L, index, "foreground")) { d->foreground = color(L, -1, "appearance.title.foreground"); lua_pop(L, 1); }
+	if (field(L, index, "background")) { d->background = color(L, -1, "appearance.title.background"); lua_pop(L, 1); }
 	if (field(L, index, "padding")) { d->padding = integer(L, -1, "appearance.title.padding", 0, 256); lua_pop(L, 1); }
 	if (field(L, index, "offset_x")) { d->offset_x = integer(L, -1, "appearance.title.offset_x", -4096, 4096); lua_pop(L, 1); }
 	if (field(L, index, "offset_y")) { d->offset_y = integer(L, -1, "appearance.title.offset_y", -4096, 4096); lua_pop(L, 1); }
@@ -607,10 +593,10 @@ parse_titlebar(lua_State *L, struct config *cfg, int index)
 			d->titlebar.pin_color = 0xff5ac8fa;
 			lua_pop(L, 1);
 		}
-		if (field(L, t, "close")) { d->titlebar.close_color = color(L, -1, "appearance.titlebar.circle_colors.close", false); lua_pop(L, 1); }
-		if (field(L, t, "minimize")) { d->titlebar.minimize_color = color(L, -1, "appearance.titlebar.circle_colors.minimize", false); lua_pop(L, 1); }
-		if (field(L, t, "fullscreen")) { d->titlebar.fullscreen_color = color(L, -1, "appearance.titlebar.circle_colors.fullscreen", false); lua_pop(L, 1); }
-		if (field(L, t, "pin")) { d->titlebar.pin_color = color(L, -1, "appearance.titlebar.circle_colors.pin", false); lua_pop(L, 1); }
+		if (field(L, t, "close")) { d->titlebar.close_color = color(L, -1, "appearance.titlebar.circle_colors.close") | 0xff000000; lua_pop(L, 1); }
+		if (field(L, t, "minimize")) { d->titlebar.minimize_color = color(L, -1, "appearance.titlebar.circle_colors.minimize") | 0xff000000; lua_pop(L, 1); }
+		if (field(L, t, "fullscreen")) { d->titlebar.fullscreen_color = color(L, -1, "appearance.titlebar.circle_colors.fullscreen") | 0xff000000; lua_pop(L, 1); }
+		if (field(L, t, "pin")) { d->titlebar.pin_color = color(L, -1, "appearance.titlebar.circle_colors.pin") | 0xff000000; lua_pop(L, 1); }
 		lua_pop(L, 1);
 	}
 	if (field(L, index, "buttons")) {
@@ -621,8 +607,6 @@ parse_titlebar(lua_State *L, struct config *cfg, int index)
 			SWC_TITLEBAR_PIN
 		};
 		int t = lua_gettop(L);
-		_Static_assert(sizeof(d->titlebar.buttons) / sizeof(d->titlebar.buttons[0]) == 4,
-		               "swc_titlebar.buttons size must match config cap");
 		d->titlebar.count = array(L, t, "appearance.titlebar.buttons", 4);
 		memset(d->titlebar.buttons, 0, sizeof(d->titlebar.buttons));
 		for (unsigned i = 0; i < d->titlebar.count; ++i) {
@@ -657,11 +641,11 @@ parse_titlebar(lua_State *L, struct config *cfg, int index)
 			FIELDS(L, t, path, "background", "foreground", "hover", "pressed");
 		}
 		struct titlebar_style *style = i ? &d->bar_unfocused : &d->bar_focused;
-		if (field(L, t, "background")) { style->background = color(L, -1, path, false); lua_pop(L, 1); }
-		if (field(L, t, "foreground")) { style->foreground = color(L, -1, path, false); lua_pop(L, 1); }
+		if (field(L, t, "background")) { style->background = color(L, -1, path); lua_pop(L, 1); }
+		if (field(L, t, "foreground")) { style->foreground = color(L, -1, path) | 0xff000000; lua_pop(L, 1); }
 		if (!i && classic) {
-			if (field(L, t, "hover")) { d->bar_hover = color(L, -1, path, false); lua_pop(L, 1); }
-			if (field(L, t, "pressed")) { d->bar_pressed = color(L, -1, path, false); lua_pop(L, 1); }
+			if (field(L, t, "hover")) { d->bar_hover = color(L, -1, path) | 0xff000000; lua_pop(L, 1); }
+			if (field(L, t, "pressed")) { d->bar_pressed = color(L, -1, path) | 0xff000000; lua_pop(L, 1); }
 		}
 		lua_pop(L, 1);
 	}
@@ -680,7 +664,10 @@ parse_wallpaper(lua_State *L, struct config *cfg, int index, const char *filenam
 		lua_pop(L, 1);
 	}
 	if (field(L, index, "background")) {
-		cfg->wallpaper.background = color(L, -1, "appearance.wallpaper.background", false);
+		uint32_t value = color(L, -1, "appearance.wallpaper.background");
+		if ((value >> 24) != 255)
+			luaL_error(L, "appearance.wallpaper.background: must be opaque");
+		cfg->wallpaper.background = value;
 		lua_pop(L, 1);
 	}
 	if (field(L, index, "path")) {
@@ -713,7 +700,7 @@ parse_appearance(lua_State *L, struct config *cfg, int index, const char *filena
 {
 	index = lua_absindex(L, index);
 	FIELDS(L, index, "appearance", "rings", "title", "titlebar", "cursor",
-	       "font", "wallpaper", "maximize");
+	       "font", "fontFallback", "wallpaper", "maximize", "opacity", "cornerRadius", "shadowSize", "shadowColor", "blurRadius");
 
 	if (field(L, index, "maximize")) {
 		int t = lua_gettop(L);
@@ -728,10 +715,35 @@ parse_appearance(lua_State *L, struct config *cfg, int index, const char *filena
 		}
 		lua_pop(L, 1);
 	}
+	if (field(L, index, "opacity")) {
+		cfg->values.opacity = integer(L, -1, "appearance.opacity", 0, 100) / 100.0;
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "cornerRadius")) {
+		cfg->values.cornerRadius = integer(L, -1, "appearance.cornerRadius", 0, 32);
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "shadowSize")) {
+		cfg->values.shadowSize = integer(L, -1, "appearance.shadowSize", 0, 64);
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "shadowColor")) {
+		cfg->values.shadowColor = color(L, -1, "appearance.shadowColor");
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "blurRadius")) {
+		cfg->values.blurRadius = integer(L, -1, "appearance.blurRadius", 0, 32);
+		lua_pop(L, 1);
+	}
 	if (field(L, index, "rings")) { parse_rings(L, cfg, -1); lua_pop(L, 1); }
 	if (field(L, index, "wallpaper")) { parse_wallpaper(L, cfg, -1, filename); lua_pop(L, 1); }
 	if (field(L, index, "font")) {
 		copy_string(L, &cfg->decoration->fontname, -1, "appearance.font", false);
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "fontFallback")) {
+		copy_string(L, &cfg->decoration->fallback_font, -1,
+		            "appearance.fontFallback", true);
 		lua_pop(L, 1);
 	}
 	if (field(L, index, "title")) { parse_title(L, cfg, -1); lua_pop(L, 1); }
@@ -783,22 +795,25 @@ parse_overview(lua_State *L, struct config *cfg, int index)
 static void
 parse_tiling(lua_State *L, struct config *cfg, int index)
 {
+	static const char *const layouts[] = {
+		"master", "columns", "rows", "grid", "monocle", "scrolling",
+		NULL,
+	};
+	static const char *const sides[] = { "left", "right", "top", "bottom", NULL };
 	static const char *const inserts[] = { "after_focus", "end", "start", NULL };
 	struct tiling_config *t = &cfg->tiling;
 
 	index = lua_absindex(L, index);
 	FIELDS(L, index, "tiling", "enabled", "layout", "gaps", "smart_gaps",
-	       "master", "resize_step", "insert", "focus_follows_relayout",
-	       "drag_swaps");
+	       "master", "scrolling", "resize_step", "insert",
+	       "focus_follows_relayout", "drag_swaps");
 
 	if (field(L, index, "enabled")) {
 		t->enabled = boolean(L, -1, "tiling.enabled");
 		lua_pop(L, 1);
 	}
 	if (field(L, index, "layout")) {
-		const char *value = string(L, -1, "tiling.layout", false);
-		if (!tile_layout_parse(value, &t->layout))
-			luaL_error(L, "tiling.layout: invalid value '%s'", value);
+		t->layout = (enum tile_layout)one_of(L, -1, "tiling.layout", layouts);
 		lua_pop(L, 1);
 	}
 	if (field(L, index, "smart_gaps")) {
@@ -846,7 +861,7 @@ parse_tiling(lua_State *L, struct config *cfg, int index)
 		FIELDS(L, m, "tiling.master", "count", "ratio", "side");
 		if (field(L, m, "count")) {
 			t->master_count =
-			    (unsigned)integer(L, -1, "tiling.master.count", 1, TILE_MAX_WINDOWS);
+			    (unsigned)integer(L, -1, "tiling.master.count", 1, 64);
 			lua_pop(L, 1);
 		}
 		if (field(L, m, "ratio")) {
@@ -856,11 +871,83 @@ parse_tiling(lua_State *L, struct config *cfg, int index)
 			lua_pop(L, 1);
 		}
 		if (field(L, m, "side")) {
-			const char *value = string(L, -1, "tiling.master.side", false);
-			if (!tile_side_parse(value, &t->master_side))
-				luaL_error(L, "tiling.master.side: invalid value '%s'", value);
+			t->master_side =
+			    (enum tile_side)one_of(L, -1, "tiling.master.side", sides);
 			lua_pop(L, 1);
 		}
+		lua_pop(L, 1);
+	}
+	/* The width one scrolling column takes, as a percentage of the viewport. */
+	if (field(L, index, "scrolling")) {
+		int m = lua_gettop(L);
+		FIELDS(L, m, "tiling.scrolling", "width");
+		if (field(L, m, "width")) {
+			t->column_ratio =
+			    (double)integer(L, -1, "tiling.scrolling.width", 10, 100) / 100.0;
+			lua_pop(L, 1);
+		}
+		lua_pop(L, 1);
+	}
+}
+
+/* ---------------------------------------------------------------- input */
+
+static void
+parse_input(lua_State *L, struct config *cfg, int index)
+{
+	index = lua_absindex(L, index);
+	FIELDS(L, index, "input", "scroll_factor", "swipe_fingers",
+	       "swipe_threshold");
+
+	if (field(L, index, "scroll_factor")) {
+		/* A percentage, so the file stays integer-only. */
+		cfg->input.scroll_factor =
+		    (double)integer(L, -1, "input.scroll_factor", 5, 2000) / 100.0;
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "swipe_fingers")) {
+		cfg->input.swipe_fingers =
+		    (unsigned)integer(L, -1, "input.swipe_fingers", 0, 5);
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "swipe_threshold")) {
+		cfg->input.swipe_threshold =
+		    integer(L, -1, "input.swipe_threshold", 10, 4000);
+		lua_pop(L, 1);
+	}
+}
+
+/* ---------------------------------------------------------------- login */
+
+static void
+parse_login(lua_State *L, struct config *cfg, int index)
+{
+	index = lua_absindex(L, index);
+	FIELDS(L, index, "login", "enabled", "pam_service", "prompt");
+
+	if (field(L, index, "enabled")) {
+		cfg->login.enabled = boolean(L, -1, "login.enabled");
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "pam_service")) {
+		const char *service = string(L, -1, "login.pam_service", false);
+		size_t length = strlen(service);
+
+		/* It names a file under /etc/pam.d, so it may not walk out of
+		 * that directory or be empty. */
+		if (!length || length > 64)
+			luaL_error(L, "login.pam_service: expected a name of 1 to 64 characters");
+		for (const char *p = service; *p; ++p)
+			if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+			      (*p >= '0' && *p <= '9') || *p == '_' || *p == '-' ||
+			      *p == '.'))
+				luaL_error(L, "login.pam_service: '%s' is not a PAM service name",
+				           service);
+		copy_string(L, &cfg->login.pam_service, -1, "login.pam_service", false);
+		lua_pop(L, 1);
+	}
+	if (field(L, index, "prompt")) {
+		copy_string(L, &cfg->login.prompt, -1, "login.prompt", true);
 		lua_pop(L, 1);
 	}
 }
@@ -1068,7 +1155,8 @@ parse_bar(lua_State *L, struct config *cfg, int index)
 	FIELDS(L, index, "bar", "enabled", "position", "layer", "height",
 	       "exclusive", "background", "foreground", "accent", "muted",
 	       "font", "padding", "spacing", "modules", "workspaces", "window",
-	       "taskbar", "clock", "cpu", "memory", "network", "volume");
+	       "taskbar", "clock", "cpu", "memory", "network", "volume",
+	       "battery", "brightness", "session");
 
 	if (field(L, index, "enabled")) { cfg->bar.enabled = boolean(L, -1, "bar.enabled"); lua_pop(L, 1); }
 	if (field(L, index, "position")) { one_of(L, -1, "bar.position", positions); lua_pop(L, 1); }
@@ -1079,7 +1167,7 @@ parse_bar(lua_State *L, struct config *cfg, int index)
 	const char *colors[] = { "background", "foreground", "accent", "muted" };
 	for (size_t i = 0; i < sizeof(colors) / sizeof(*colors); ++i) {
 		if (field(L, index, colors[i])) {
-			color(L, -1, "bar color", true);
+			color(L, -1, "bar color");
 			lua_pop(L, 1);
 		}
 	}
@@ -1130,8 +1218,16 @@ parse_bar(lua_State *L, struct config *cfg, int index)
 		if (field(L, t, "scroll_step")) { integer(L, -1, "bar.taskbar.scroll_step", BAR_TASKBAR_SCROLL_STEP_MIN, BAR_TASKBAR_SCROLL_STEP_MAX); lua_pop(L, 1); }
 		lua_pop(L, 1);
 	}
+	if (field(L, index, "session")) {
+		int t = lua_gettop(L);
+		FIELDS(L, t, "bar.session", "lock_command", "logout_command", "login_command");
+		bar_string(L, t, "lock_command", "bar.session.lock_command", false, 256);
+		bar_string(L, t, "logout_command", "bar.session.logout_command", false, 256);
+		bar_string(L, t, "login_command", "bar.session.login_command", false, 256);
+		lua_pop(L, 1);
+	}
 
-	const char *timed[] = { "clock", "cpu", "memory", "network", "volume" };
+	const char *timed[] = { "clock", "cpu", "memory", "network", "volume", "battery", "brightness" };
 	for (size_t i = 0; i < sizeof(timed) / sizeof(*timed); ++i) {
 		if (!field(L, index, timed[i]))
 			continue;
@@ -1145,7 +1241,9 @@ parse_bar(lua_State *L, struct config *cfg, int index)
 			bar_string(L, t, "format", "bar.volume.format", false, BAR_MODULE_FORMAT_SIZE);
 			bar_string(L, t, "format_muted", "bar.volume.format_muted", true, BAR_MODULE_FORMAT_SIZE);
 		} else {
-			FIELDS(L, t, "bar timed module", "format", "interval");
+			char path[64];
+			snprintf(path, sizeof(path), "bar.%s", timed[i]);
+			FIELDS(L, t, path, "format", "interval");
 			bar_string(L, t, "format", "bar module format", false, !strcmp(timed[i], "clock") ? BAR_CLOCK_FORMAT_SIZE : BAR_MODULE_FORMAT_SIZE);
 		}
 		/* The volume module also refreshes on SIGUSR1, so 0 means "never
@@ -1168,6 +1266,74 @@ parse_bar(lua_State *L, struct config *cfg, int index)
 	lua_pushlstring(L, snapshot.text, snapshot.used);
 	copy_string(L, &cfg->bar.source, -1, "bar snapshot", false);
 	lua_pop(L, 1);
+}
+
+/* ------------------------------------------------------------- environment */
+
+static bool
+valid_env_name(const char *name, size_t length)
+{
+	if (length == 0 || length > 128)
+		return false;
+	if (!(isalpha((unsigned char)name[0]) || name[0] == '_'))
+		return false;
+	for (size_t i = 1; i < length; ++i)
+		if (!(isalnum((unsigned char)name[i]) || name[i] == '_'))
+			return false;
+	return true;
+}
+
+static void
+parse_env(lua_State *L, struct config *cfg, int index)
+{
+	index = lua_absindex(L, index);
+	table(L, index, "env");
+	lua_pushnil(L);
+	while (lua_next(L, index)) {
+		if (lua_type(L, -2) != LUA_TSTRING)
+			luaL_error(L, "env: names must be strings");
+		size_t name_length;
+		const char *name = lua_tolstring(L, -2, &name_length);
+		if (!valid_env_name(name, name_length))
+			luaL_error(L, "env: invalid variable name");
+		if (lua_type(L, -1) != LUA_TSTRING)
+			luaL_error(L, "env.%s: expected a string", name);
+		size_t value_length;
+		const char *value = lua_tolstring(L, -1, &value_length);
+		if (value_length > 4096 || memchr(value, '\0', value_length))
+			luaL_error(L, "env.%s: invalid value", name);
+		struct env_var *var = calloc(1, sizeof(*var));
+		if (!var || !(var->name = strdup(name)) ||
+		    !(var->value = strdup(value))) {
+			free(var);
+			luaL_error(L, "env.%s: out of memory", name);
+		}
+		wl_list_insert(cfg->env.prev, &var->link);
+		lua_pop(L, 1);
+	}
+}
+
+void
+chara_config_apply_env(struct config *cfg, struct config *previous)
+{
+	if (previous) {
+		struct env_var *old;
+		wl_list_for_each(old, &previous->env, link) {
+			bool retained = false;
+			struct env_var *var;
+			wl_list_for_each(var, &cfg->env, link) {
+				if (!strcmp(old->name, var->name)) {
+					retained = true;
+					break;
+				}
+			}
+			if (!retained)
+				unsetenv(old->name);
+		}
+	}
+	struct env_var *var;
+	wl_list_for_each(var, &cfg->env, link)
+		setenv(var->name, var->value, 1);
 }
 
 /* ----------------------------------------------------------------- load */
@@ -1212,6 +1378,7 @@ parse(lua_State *L)
 	lua_pushcfunction(L, config_getenv);
 	lua_setfield(L, -2, "getenv");
 	lua_setglobal(L, "os");
+	config_lua_open_palette(L, filename);
 
 	const struct config_source *source = lua_touserdata(L, 3);
 	lua_pushfstring(L, "@%s", filename);
@@ -1222,7 +1389,8 @@ parse(lua_State *L)
 	int root = lua_gettop(L);
 	FIELDS(L, root, "config", "mod", "raise_on_hover",
 	       "fullscreen_follows_client", "appearance", "bar", "tiling", "overview",
-	       "bindings", "rules", "exec_once", "exec", "monitors");
+	       "input", "bindings", "rules", "exec_once", "exec", "monitors", "env",
+	       "login");
 
 	if (field(L, root, "mod")) {
 		uint32_t key;
@@ -1243,6 +1411,7 @@ parse(lua_State *L)
 	if (field(L, root, "bar")) { parse_bar(L, cfg, -1); lua_pop(L, 1); }
 	if (field(L, root, "overview")) { parse_overview(L, cfg, -1); lua_pop(L, 1); }
 	if (field(L, root, "tiling")) { parse_tiling(L, cfg, -1); lua_pop(L, 1); }
+	if (field(L, root, "input")) { parse_input(L, cfg, -1); lua_pop(L, 1); }
 	if (field(L, root, "bindings")) {
 		int t = lua_gettop(L), n = array(L, t, "bindings", 4096);
 		for (int i = 1; i <= n; ++i) {
@@ -1260,6 +1429,8 @@ parse(lua_State *L)
 	if (field(L, root, "monitors")) { parse_monitors(L, cfg, -1); lua_pop(L, 1); }
 	if (field(L, root, "exec_once")) { parse_commands(L, &cfg->exec_once, -1, "exec_once"); lua_pop(L, 1); }
 	if (field(L, root, "exec")) { parse_commands(L, &cfg->exec, -1, "exec"); lua_pop(L, 1); }
+	if (field(L, root, "env")) { parse_env(L, cfg, -1); lua_pop(L, 1); }
+	if (field(L, root, "login")) { parse_login(L, cfg, -1); lua_pop(L, 1); }
 	return 0;
 }
 
@@ -1280,18 +1451,24 @@ chara_config_init(struct config *cfg)
 	wl_list_init(&cfg->exec_once);
 	wl_list_init(&cfg->exec);
 	wl_list_init(&cfg->monitors);
+	wl_list_init(&cfg->env);
 
 	cfg->bar.digest = BAR_DIGEST_BASIS; /* matches a configuration with no bar table */
-	cfg->wallpaper.background = 0xff1d2021;
+	cfg->wallpaper.background = 0xff000000;
 	cfg->wallpaper.mode = SWC_WALLPAPER_FILL;
 	cfg->values = (struct values){
 		.mod = SWC_MOD_LOGO,
 		/* Keep the frame on screen when a window is maximized. */
 		.maximize_borders = true,
 		.maximize_titlebar = true,
+		.opacity = 1.0,
+		.cornerRadius = 10,
+		.shadowSize = 0,
+		.shadowColor = 0x66000000,
+		.blurRadius = 0,
 		.ring_count = 1,
 		.rings = {
-			{ .width = 2, .focused = 0xfffabd2f, .unfocused = 0xff3c3836 },
+			{ .width = 2, .focused = 0xffdfb7eb, .unfocused = 0xff2a2633 },
 		},
 		.title_format = strdup("%t"),
 	};
@@ -1305,6 +1482,7 @@ chara_config_init(struct config *cfg)
 		.master_side = TILE_SIDE_LEFT,
 		.master_ratio = 0.55,
 		.master_count = 1,
+		.column_ratio = 0.5,
 		.inner_gap = 6,
 		.outer_gap = 6,
 		.smart_gaps = true,
@@ -1313,12 +1491,28 @@ chara_config_init(struct config *cfg)
 		.focus_follows_relayout = false,
 		.drag_swaps = true,
 	};
+	cfg->input = (struct input_config){
+		.scroll_factor = 0.5,
+		.swipe_fingers = 3,
+		.swipe_threshold = 90,
+	};
+	cfg->login = (struct login_config){
+		/* Off by default: an upgrade must not leave a session stranded
+		 * behind a prompt it never asked for. */
+		.enabled = false,
+		.pam_service = strdup("login"),
+		.prompt = strdup("Password"),
+	};
 	cfg->decoration = decor_create();
-	if (!cfg->values.title_format || !cfg->decoration) {
+	if (!cfg->values.title_format || !cfg->decoration ||
+	    !cfg->login.pam_service || !cfg->login.prompt) {
 		/* Leave nothing behind: a failed reload returns without finishing
 		 * the configuration it was building. */
 		free(cfg->values.title_format);
 		cfg->values.title_format = NULL;
+		free(cfg->login.pam_service);
+		free(cfg->login.prompt);
+		cfg->login.pam_service = cfg->login.prompt = NULL;
 		decor_destroy(cfg->decoration);
 		cfg->decoration = NULL;
 		return false;
@@ -1327,7 +1521,7 @@ chara_config_init(struct config *cfg)
 }
 
 bool
-chara_config_load_ex(struct config *cfg, const char *path, bool is_startup)
+chara_config_load(struct config *cfg, const char *path)
 {
 	if (!path)
 		return default_bindings(cfg);
@@ -1398,16 +1592,12 @@ chara_config_load_ex(struct config *cfg, const char *path, bool is_startup)
 		/* On a reload the running configuration usually names the same
 		 * image; let it hand over what it already decoded. */
 		const struct wallpaper *reuse =
-		    is_startup ? NULL : &config.wallpaper;
-		ok = chara_wallpaper_load(&cfg->wallpaper, cfg->wallpaper.path, reuse);
+		    cfg == &config ? NULL : &config.wallpaper;
+		/* A bad or missing wallpaper is decorative: warn and keep the
+		 * solid background rather than rejecting the whole configuration. */
+		(void)chara_wallpaper_load(&cfg->wallpaper, cfg->wallpaper.path, reuse);
 	}
 	return ok;
-}
-
-bool
-chara_config_load(struct config *cfg, const char *path)
-{
-	return chara_config_load_ex(cfg, path, true);
 }
 
 void
@@ -1437,8 +1627,17 @@ chara_config_finish(struct config *cfg)
 			chara_startup_command_free(c);
 		}
 	}
+	struct env_var *v, *vt;
+	wl_list_for_each_safe(v, vt, &cfg->env, link) {
+		wl_list_remove(&v->link);
+		free(v->name);
+		free(v->value);
+		free(v);
+	}
 	free(cfg->values.title_format);
 	free(cfg->cursor_theme);
+	free(cfg->login.pam_service);
+	free(cfg->login.prompt);
 	free(cfg->bar.source);
 	free(cfg->wallpaper.path);
 	free(cfg->wallpaper.pixels);
@@ -1449,9 +1648,9 @@ void
 chara_config_move(struct config *dst, struct config *src)
 {
 	struct wl_list *to[] = { &dst->bindings, &dst->rules, &dst->exec_once,
-	                         &dst->exec, &dst->monitors };
+	                         &dst->exec, &dst->monitors, &dst->env };
 	struct wl_list *from[] = { &src->bindings, &src->rules, &src->exec_once,
-	                           &src->exec, &src->monitors };
+	                           &src->exec, &src->monitors, &src->env };
 
 	/* The scalar members move by assignment; the list heads must not, since
 	 * every element's prev/next points back at the head it was inserted on.
@@ -1468,6 +1667,8 @@ chara_config_move(struct config *dst, struct config *src)
 	 * second owner to anything that finished src afterwards. */
 	src->values.title_format = NULL;
 	src->cursor_theme = NULL;
+	src->login.pam_service = NULL;
+	src->login.prompt = NULL;
 	src->bar.source = NULL;
 	src->wallpaper.path = NULL;
 	src->wallpaper.pixels = NULL;
@@ -1480,24 +1681,35 @@ bool
 chara_config_bindings(struct config *cfg)
 {
 	struct binding *b, *tmp;
-	bool ok = true;
 
 	wl_list_for_each_safe(b, tmp, &cfg->bindings, link) {
 		wl_list_remove(&b->link);
 		if (!chara_binding_install(b)) {
-			_wrn("binding (mods 0x%" PRIx32 ", key 0x%" PRIx32 "): could not be installed",
-			     b->modifiers, b->key);
 			wl_list_insert(&cfg->bindings, &b->link);
-			ok = false;
+			return false;
 		}
 	}
-	return ok;
+	return true;
 }
 
 void
 chara_config_start(struct config *cfg)
 {
 	chara_startup_run(cfg);
+}
+
+void
+chara_config_skip_start(struct config *cfg)
+{
+	struct wl_list *lists[] = { &cfg->exec_once, &cfg->exec };
+
+	for (size_t i = 0; i < sizeof(lists) / sizeof(*lists); ++i) {
+		struct startup_command *c, *tmp;
+		wl_list_for_each_safe(c, tmp, lists[i], link) {
+			wl_list_remove(&c->link);
+			chara_startup_command_free(c);
+		}
+	}
 }
 
 void
@@ -1521,11 +1733,25 @@ static const char config_example[] =
 	"return {\n"
 	"	mod = \"logo\", -- Super/Windows key; also \"alt\" or \"ctrl+alt\"\n"
 	"\n"
+	"	env = {\n"
+	"		QT_QPA_PLATFORMTHEME = \"qt6ct\",\n"
+	"		QT_STYLE_OVERRIDE = \"kvantum\",\n"
+	"		XCURSOR_THEME = \"sand\",\n"
+	"		XCURSOR_SIZE = \"24\",\n"
+	"	},\n"
+	"\n"
 	"	appearance = {\n"
-	"		wallpaper = { background = \"#282828\" },\n"
-	"		titlebar = { enabled = true, height = 28 },\n"
+	"		wallpaper = { background = \"#000000\" },\n"
+	"		-- Drawn in place of title glyphs the title font lacks, such as\n"
+	"		-- Nerd Font icons. Set to \"\" to draw the missing-glyph box.\n"
+	"		fontFallback = \"Symbols Nerd Font Mono\",\n"
+	"		titlebar = {\n"
+	"			enabled = true, height = 28,\n"
+	"			focused = { background = \"#d60c0c0e\", foreground = \"#efe7f2\" },\n"
+	"			unfocused = { background = \"#d6000000\", foreground = \"#be97c6\" },\n"
+	"		},\n"
 	"		rings = {\n"
-	"			{ width = 2, focused = \"#fabd2f\", unfocused = \"#3c3836\" },\n"
+	"			{ width = 2, focused = \"#b8dfb7eb\", unfocused = \"#b82a2633\" },\n"
 	"		},\n"
 	"	},\n"
 	"\n"
@@ -1533,27 +1759,44 @@ static const char config_example[] =
 	"		enabled = true,\n"
 	"		position = \"top\",\n"
 	"		height = 30,\n"
+	"		background = \"#cc0c0c0e\",\n"
+	"		foreground = \"#efe7f2\",\n"
+	"		accent = \"#dfb7eb\",\n"
+	"		muted = \"#be97c6\",\n"
+	"		font = \"Sarasa Mono J Nerd Font 10\",\n"
 	"		modules = {\n"
 	"			left = { \"workspaces\" },\n"
 	"			center = { \"taskbar\" },\n"
-	"			right = { \"memory\", \"clock\" },\n"
+	"			right = { \"notifications\", \"brightness\", \"battery\", \"memory\", \"clock\", \"session\" },\n"
 	"		},\n"
 	"		-- Formats are strftime: %H:%M is a 24-hour clock, %I:%M %p a 12-hour\n"
 	"		-- one. %H is the hour and %M the minute; %m and %h are months.\n"
-	"		clock = { format = \"%a %d/%m/%Y  %H:%M\", interval = 30 },\n"
+	"		clock = { format = \"%a %d/%m/%Y  %I:%M %p\", interval = 30 },\n"
 	"		memory = { format = \"RAM %p%\", interval = 2 },\n"
+	"		battery = { format = \"%i %p%%\", interval = 10 },\n"
+	"		brightness = { format = \"󰃠 %p%%\", interval = 2 },\n"
+	"		session = { lock_command = \"charactl lock\", logout_command = \"charactl quit\" },\n"
 	"	},\n"
+	"\n"
+	"	-- The built-in login screen. Uncomment both lines to have charaWC\n"
+	"	-- load the wallpaper, then wait at a PAM prompt before starting\n"
+	"	-- anything else. See CONFIG.md.\n"
+	"	-- login = { enabled = true, pam_service = \"login\" },\n"
 	"\n"
 	"	-- Windows float unless this is on. Floating stays available either\n"
 	"	-- way: mod+t takes one window out of the tiling and puts it back.\n"
 	"	tiling = {\n"
 	"		enabled = false,\n"
-	"		-- master, columns, rows, grid or monocle. Changed per workspace\n"
-	"		-- at runtime with mod+space; this is what they start on.\n"
+	"		-- master, columns, rows, grid, monocle or scrolling (niri-style).\n"
+	"		-- Changed per workspace at runtime with mod+space; this is what\n"
+	"		-- they start on.\n"
 	"		layout = \"master\",\n"
 	"		gaps = { inner = 6, outer = 6 },\n"
 	"		smart_gaps = true, -- a workspace with one window gets none\n"
 	"		master = { count = 1, ratio = 55, side = \"left\" },\n"
+	"		-- Each scrolling column is this much of the screen wide; the\n"
+	"		-- wheel moves the view when there is more than fits.\n"
+	"		scrolling = { width = 50 },\n"
 	"		resize_step = 40,  -- pixels a keyboard resize moves a fence\n"
 	"	},\n"
 	"\n"
@@ -1562,36 +1805,22 @@ static const char config_example[] =
 	"		gaps = { inner = 8, outer = 30 },\n"
 	"		include_minimized = true, labels = true,\n"
 	"	},\n"
+	"	input = {\n"
+	"		-- Wheel and touchpad speed: 100 is libinput's own, 50 is half.\n"
+	"		scroll_factor = 50,\n"
+	"		-- Fingers a swipe needs (0 turns swipes off), and the pixels a\n"
+	"		-- vertical swipe must travel before it changes workspace.\n"
+	"		swipe_fingers = 3,\n"
+	"		swipe_threshold = 90,\n"
+	"	},\n"
+	"\n"
 	"	bindings = {\n"
 	"		{ key = \"mod+Return\", spawn = { \"foot\" } },\n"
 	"		{ key = \"mod+q\", action = \"close\" },\n"
 	"		{ key = \"mod+f\", action = \"maximize\" },\n"
-	"		{ key = \"mod+shift+f\", action = \"fullscreen\" },\n"
-	"		{ key = \"mod+m\", action = \"minimize\" },\n"
-	"		{ key = \"mod+n\", action = \"restore\" },\n"
-	"		{ key = \"mod+c\", action = \"center\" },\n"
+	"		{ key = \"mod+Escape\", action = \"lock\" },\n"
 	"		{ key = \"mod+Tab\", action = \"overview\" },\n"
 	"		{ key = \"mod+shift+Tab\", action = \"focus_prev\" },\n"
-	"\n"
-	"		-- Workspaces.\n"
-	"		{ key = \"mod+1\", action = \"workspace\", args = { 1 } },\n"
-	"		{ key = \"mod+2\", action = \"workspace\", args = { 2 } },\n"
-	"		{ key = \"mod+3\", action = \"workspace\", args = { 3 } },\n"
-	"		{ key = \"mod+4\", action = \"workspace\", args = { 4 } },\n"
-	"		{ key = \"mod+5\", action = \"workspace\", args = { 5 } },\n"
-	"		{ key = \"mod+6\", action = \"workspace\", args = { 6 } },\n"
-	"		{ key = \"mod+7\", action = \"workspace\", args = { 7 } },\n"
-	"		{ key = \"mod+8\", action = \"workspace\", args = { 8 } },\n"
-	"		{ key = \"mod+9\", action = \"workspace\", args = { 9 } },\n"
-	"		{ key = \"mod+shift+1\", action = \"move_workspace\", args = { 1 } },\n"
-	"		{ key = \"mod+shift+2\", action = \"move_workspace\", args = { 2 } },\n"
-	"		{ key = \"mod+shift+3\", action = \"move_workspace\", args = { 3 } },\n"
-	"		{ key = \"mod+shift+4\", action = \"move_workspace\", args = { 4 } },\n"
-	"		{ key = \"mod+shift+5\", action = \"move_workspace\", args = { 5 } },\n"
-	"		{ key = \"mod+shift+6\", action = \"move_workspace\", args = { 6 } },\n"
-	"		{ key = \"mod+shift+7\", action = \"move_workspace\", args = { 7 } },\n"
-	"		{ key = \"mod+shift+8\", action = \"move_workspace\", args = { 8 } },\n"
-	"		{ key = \"mod+shift+9\", action = \"move_workspace\", args = { 9 } },\n"
 	"\n"
 	"		-- Tiling. focus_* works whether the window is tiled or not.\n"
 	"		{ key = \"mod+t\", action = \"tile\" },              -- tile <-> float\n"
@@ -1613,6 +1842,7 @@ static const char config_example[] =
 	"		{ key = \"mod+period\", action = \"tile_master_count\", args = { -1 } },\n"
 	"\n"
 	"		{ key = \"mod+shift+r\", action = \"reload\" }, -- re-read this file\n"
+	"		{ key = \"mod+ctrl+r\", action = \"restart\" }, -- re-exec charaWC\n"
 	"		{ key = \"mod+shift+e\", action = \"quit\" },   -- log out\n"
 	"	},\n"
 	"}\n";

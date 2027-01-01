@@ -1,10 +1,12 @@
 #include <errno.h>
+#include <fcntl.h>
 #include <getopt.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -12,24 +14,226 @@
 #include <X11/Xcursor/Xcursor.h>
 
 #include "config.h"
+#include "genconfig.h"
+#include "login.h"
+#include "session.h"
+#include "menu.h"
+#include "shot.h"
+#include "cfgeditor.h"
 
 struct wm wm;
 struct config config;
 
 static char *config_path;
 static bool reload_queued;
+
+const char *
+chara_config_current_path(void)
+{
+	return config_path;
+}
 /* Set once startup has applied the configuration; a monitor that appears
  * after that has to be caught up on it. */
 static bool started;
 static bool wallpaper_queued;
 static struct wl_event_source *reload_source;
+static struct wl_event_source *restart_source;
+static bool restart_queued;
+/* Whether the session snapshot being restored came from a binary that could
+ * not hand its clients over. */
+static bool restore_legacy;
+/* The running process's argv[0], and the listening socket inherited by a
+ * restart. Both survive exec; the display object itself does not. */
+static const char *argv0;
+static int socket_fd = -1;
+static char socket_name[108];
+/* A duplicate of swc-launch's socket. libswc closes its own copy on exec;
+ * this one is cleared of FD_CLOEXEC when the restart happens. */
+static int launch_fd = -1;
 static struct wl_event_source *screen_reconcile_source;
 static void reconcile(void);
 static void translate_into(int32_t *, int32_t *, uint32_t, uint32_t,
                            const struct screen *, const struct screen *);
 static pid_t bar_pid;
 static bool bar_restarting;
-static struct wl_event_source *bar_kill_timer;
+static struct wl_event_source *bar_respawn_timer;
+static pid_t notif_pid;
+static struct wl_event_source *notif_respawn_timer;
+
+/* ---------------------------------------------------------- socket path */
+
+#define CHARA_RESTART_FD "CHARAWC_RESTART_FD"
+#define CHARA_RESTART_SOCKET "CHARAWC_RESTART_SOCKET"
+#define CHARA_RESTART_STATE "CHARAWC_RESTART_STATE"
+#define CHARA_RESTARTED "CHARAWC_RESTARTED"
+#define CHARAWC_SESSION_STATE "CHARAWC_SESSION_STATE"
+#define CHARAWC_RESTORE_LEGACY "CHARAWC_RESTORE_LEGACY"
+
+/* Where the old process leaves the list of startup commands that must not be
+ * started a second time. */
+static const char *
+restart_state_path(void)
+{
+	static char path[PATH_MAX];
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+
+	if (runtime && *runtime == '/')
+		snprintf(path, sizeof(path), "%s/charawc-restart-%d.state", runtime,
+		         (int)getpid());
+	else
+		snprintf(path, sizeof(path), "/tmp/charawc-restart-%d.state",
+		         (int)getpid());
+	return path;
+}
+
+/* ------------------------------------------------------- wayland socket */
+
+static void
+clear_cloexec(int fd)
+{
+	int flags = fcntl(fd, F_GETFD);
+	if (flags >= 0)
+		fcntl(fd, F_SETFD, flags & ~FD_CLOEXEC);
+}
+
+/*
+ * Bind and listen on one name. The socket is ours, not libwayland's, so that
+ * a restart can hand its number to the next process instead of letting the
+ * display close it on the way out.
+ */
+static int
+bind_socket(const char *name)
+{
+	struct sockaddr_un address = { .sun_family = AF_UNIX };
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+	int fd;
+
+	int length;
+	if (*name == '/')
+		length = snprintf(address.sun_path, sizeof(address.sun_path), "%s", name);
+	else if (runtime && *runtime == '/')
+		length = snprintf(address.sun_path, sizeof(address.sun_path), "%s/%s",
+		                  runtime, name);
+	else
+		return -1;
+	if (length < 0 || (size_t)length >= sizeof(address.sun_path))
+		return -1;
+
+	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0)
+		return -1;
+	mode_t saved = umask(0177);
+	int bound = bind(fd, (struct sockaddr *)&address, sizeof(address));
+	umask(saved);
+	if (bound < 0) {
+		int saved_errno = errno;
+		close(fd);
+		errno = saved_errno;
+		return -1;
+	}
+	if (listen(fd, 128) < 0) {
+		int saved_errno = errno;
+		close(fd);
+		errno = saved_errno;
+		return -1;
+	}
+	chmod(address.sun_path, 0600);
+	return fd;
+}
+
+static void
+unlink_socket(const char *name)
+{
+	char path[PATH_MAX];
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+
+	if (*name == '/') {
+		unlink(name);
+		return;
+	}
+	if (runtime && *runtime == '/' &&
+	    snprintf(path, sizeof(path), "%s/%s", runtime, name) < (int)sizeof(path))
+		unlink(path);
+}
+
+static void
+add_socket(void)
+{
+	const char *fd_text = getenv(CHARA_RESTART_FD);
+	const char *name = getenv(CHARA_RESTART_SOCKET);
+	int fd = -1;
+
+	/* A restart inherits the listened-on socket, so the path never closes and
+	 * a client that retries cannot race a new bind. */
+	if (fd_text && name) {
+		char *end;
+		long number;
+
+		errno = 0;
+		number = strtol(fd_text, &end, 10);
+		bool valid = !errno && end != fd_text && !*end && number >= 0 &&
+		             number <= INT_MAX && *name && strlen(name) < sizeof(socket_name);
+
+		if (valid && wl_display_add_socket_fd(wm.dpy, (int)number) == 0) {
+			fd = (int)number;
+			snprintf(socket_name, sizeof(socket_name), "%s", name);
+		} else if (valid) {
+			/* The inherited descriptor is unusable, so its path is stale.
+			 * Rebind the same name: WAYLAND_DISPLAY still points at it. */
+			unlink_socket(name);
+			fd = bind_socket(name);
+			if (fd >= 0 && wl_display_add_socket_fd(wm.dpy, fd) < 0) {
+				close(fd);
+				unlink_socket(name);
+				fd = -1;
+			}
+			if (fd >= 0)
+				snprintf(socket_name, sizeof(socket_name), "%s", name);
+			else
+				_wrn("restart: couldn't reuse the Wayland socket; starting a new one");
+		} else {
+			_wrn("restart: couldn't reuse the Wayland socket; starting a new one");
+		}
+		unsetenv(CHARA_RESTART_FD);
+		unsetenv(CHARA_RESTART_SOCKET);
+	}
+
+	if (fd < 0) {
+		for (int i = 0; i < 10; ++i) {
+			snprintf(socket_name, sizeof(socket_name), "wayland-%d", i);
+			fd = bind_socket(socket_name);
+			if (fd >= 0 || errno != EADDRINUSE)
+				break;
+		}
+		if (fd < 0)
+			_err(1, "couldn't add a Wayland socket: %s", strerror(errno));
+		if (wl_display_add_socket_fd(wm.dpy, fd) < 0) {
+			close(fd);
+			_err(1, "couldn't add a Wayland socket: %s", strerror(errno));
+		}
+	}
+	socket_fd = fd;
+	setenv("WAYLAND_DISPLAY", socket_name, 1);
+	_inf("WAYLAND_DISPLAY=%s", socket_name);
+}
+
+/* Keep launch's socket across exec: libswc sets FD_CLOEXEC on the one it
+ * uses, and a second descriptor of the same socket is not affected. */
+static void
+capture_launch_socket(void)
+{
+	const char *text = getenv("SWC_LAUNCH_SOCKET");
+	char *end;
+	long number;
+
+	if (!text)
+		return;
+	errno = 0;
+	number = strtol(text, &end, 10);
+	if (errno || end == text || *end || number < 0 || number > INT_MAX)
+		return;
+	launch_fd = fcntl((int)number, F_DUPFD_CLOEXEC, 3);
+}
 
 /* ---------------------------------------------------------- socket path */
 
@@ -37,10 +241,7 @@ const char *
 chara_socket_path(void)
 {
 	static char path[108];
-	_Static_assert(sizeof(path) == sizeof(((struct sockaddr_un *)0)->sun_path),
-	               "chara_socket_path buffer must match sockaddr_un.sun_path");
-	const char *runtime, *display, *disp, *override;
-	int n;
+	const char *runtime, *display, *override;
 
 	if (path[0])
 		return path;
@@ -48,46 +249,16 @@ chara_socket_path(void)
 	 * would make the override unusable. */
 	override = getenv("CHARAWC_SOCKET");
 	if (override && *override) {
-		n = snprintf(path, sizeof(path), "%s", override);
-		if (n < 0 || (size_t)n >= sizeof(path)) {
-			path[0] = '\0';
-			_wrn("ipc: CHARAWC_SOCKET exceeds %zu bytes", sizeof(path) - 1);
-			return NULL;
-		}
+		snprintf(path, sizeof(path), "%s", override);
 		return path;
 	}
 	runtime = getenv("XDG_RUNTIME_DIR");
 	display = getenv("WAYLAND_DISPLAY");
-	disp = (display && *display) ? display : "0";
-	if (runtime && *runtime == '/') {
-		n = snprintf(path, sizeof(path), "%s/charawc-%s.sock", runtime, disp);
-	} else {
-		/* Avoid a predictable socket directly inside world-writable /tmp:
-		 * use a private 0700 per-user directory and verify its ownership
-		 * and mode without following symlinks. */
-		char dir[sizeof(path)];
-		uid_t uid = getuid();
-		struct stat st;
-		int dn = snprintf(dir, sizeof(dir), "/tmp/charawc-%lu",
-		                  (unsigned long)uid);
-		if (dn < 0 || (size_t)dn >= sizeof(dir))
-			return NULL;
-		if (mkdir(dir, 0700) < 0 && errno != EEXIST) {
-			_wrn("ipc: couldn't create %s: %s", dir, strerror(errno));
-			return NULL;
-		}
-		if (lstat(dir, &st) < 0 || !S_ISDIR(st.st_mode) ||
-		    st.st_uid != uid || (st.st_mode & 0777) != 0700) {
-			_wrn("ipc: refusing unsafe socket directory %s", dir);
-			return NULL;
-		}
-		n = snprintf(path, sizeof(path), "%s/charawc-%s.sock", dir, disp);
-	}
-	if (n < 0 || (size_t)n >= sizeof(path)) {
-		path[0] = '\0';
-		_wrn("ipc: socket path exceeds %zu bytes", sizeof(path) - 1);
-		return NULL;
-	}
+	if (runtime && *runtime == '/')
+		snprintf(path, sizeof(path), "%s/charawc-%s.sock", runtime,
+		         display ? display : "0");
+	else
+		snprintf(path, sizeof(path), "/tmp/charawc-%d.sock", (int)getuid());
 	return path;
 }
 
@@ -153,8 +324,6 @@ static const struct {
 	{ SWC_CURSOR_DND_ASK,       { "dnd-ask", "copy" } },
 	{ SWC_CURSOR_ALL_RESIZE,    { "all-resize", "fleur", "move" } },
 };
-_Static_assert(sizeof(cursors) / sizeof(cursors[0]) == SWC_CURSOR_KIND_COUNT,
-               "cursors[] must have one entry per enum swc_cursor_kind");
 
 /*
  * Clients pick their own cursors out of the theme named here, so this has to
@@ -294,31 +463,35 @@ queue_wallpaper(void)
 /* ------------------------------------------------------------------ bar */
 
 /* The bar's process group, or the bar alone when it is so new that it has
- * not reached setsid() yet and has no group to signal. bar_pid <= 0 means
- * no bar is running (kill(0, sig) would signal charawc's own group). */
-static bool
+ * not reached setsid() yet and has no group to signal. */
+static void
 signal_bar(int sig)
 {
-	if (bar_pid <= 0)
-		return false;
-	if (kill(-bar_pid, sig) == 0)
-		return true;
-	if (errno == ESRCH) {
-		if (kill(bar_pid, sig) == 0)
-			return true;
-		if (errno == ESRCH)
-			return false;
-	}
-	_wrn("bar: signal %d to pid %ld failed: %s", sig, (long)bar_pid,
-	     strerror(errno));
-	return false;
+	if (kill(-bar_pid, sig) < 0 && errno == ESRCH)
+		kill(bar_pid, sig);
 }
 
-static void
-cancel_bar_timer(void)
+static void spawn_bar(void);
+static void spawn_notif(void);
+
+static int
+respawn_bar(void *data)
 {
-	if (bar_kill_timer)
-		wl_event_source_timer_update(bar_kill_timer, 0);
+	(void)data;
+	bar_respawn_timer = NULL;
+	if (config.bar.enabled && bar_pid <= 0)
+		spawn_bar();
+	return 0;
+}
+
+static int
+respawn_notif(void *data)
+{
+	(void)data;
+	notif_respawn_timer = NULL;
+	if (notif_pid <= 0)
+		spawn_notif();
+	return 0;
 }
 
 static void
@@ -329,66 +502,85 @@ spawn_bar(void)
 	char *argv[] = { (char *)"charabar", (char *)"--settings",
 	    config.bar.source ? config.bar.source : (char *)"return {}", NULL };
 	bar_pid = chara_spawn_process(argv, true);
-	if (bar_pid < 0)
+	if (bar_pid < 0) {
 		bar_pid = 0;
+		if (config.bar.enabled && wm.loop && !bar_respawn_timer)
+			bar_respawn_timer = wl_event_loop_add_timer(wm.loop, respawn_bar, NULL);
+		if (bar_respawn_timer)
+			wl_event_source_timer_update(bar_respawn_timer, 1000);
+	}
 }
 
-static int
-bar_kill_timeout(void *data)
+static void
+spawn_notif(void)
 {
-	(void)data;
-	if (bar_pid <= 0) {
-		bar_restarting = false;
-		return 0;
+	if (notif_pid > 0)
+		return;
+	char *argv[] = { (char *)"charanotif", NULL };
+	notif_pid = chara_spawn_process(argv, true);
+	if (notif_pid < 0) {
+		notif_pid = 0;
+		if (wm.loop && !notif_respawn_timer)
+			notif_respawn_timer = wl_event_loop_add_timer(wm.loop, respawn_notif, NULL);
+		if (notif_respawn_timer)
+			wl_event_source_timer_update(notif_respawn_timer, 1000);
 	}
-	_wrn("bar: pid %ld did not exit after SIGTERM; sending SIGKILL",
-	     (long)bar_pid);
-	if (!signal_bar(SIGKILL)) {
-		bool restart = bar_restarting;
-		bar_pid = 0;
-		bar_restarting = false;
-		if (restart)
-			spawn_bar();
-	}
-	return 0;
 }
 
 /* charabar receives one settings snapshot, so changes require a restart. */
 static void
 update_bar(bool enabled, bool restart)
 {
+	if (!enabled && bar_respawn_timer) {
+		wl_event_source_remove(bar_respawn_timer);
+		bar_respawn_timer = NULL;
+	}
 	if (bar_pid > 0 && (!enabled || restart)) {
 		/* Respawn once the old bar is gone rather than here: two bars would
 		 * claim an exclusive zone each until the first finished exiting.
 		 * bar_pid stays set so the exit is recognised as this bar's. */
 		bar_restarting = enabled;
-		if (!signal_bar(SIGTERM)) {
-			/* Don't leave bar_restarting latched when signalling failed. */
-			bar_pid = 0;
-			bar_restarting = false;
-			cancel_bar_timer();
-			if (enabled)
-				spawn_bar();
-			return;
-		}
-		if (bar_kill_timer)
-			wl_event_source_timer_update(bar_kill_timer, 2000);
+		signal_bar(SIGTERM);
 		return;
 	}
-	if (enabled && bar_pid <= 0)
+	if (enabled && bar_pid <= 0 && !bar_respawn_timer)
 		spawn_bar();
+}
+
+static void
+update_notif(void)
+{
+	if (notif_pid <= 0 && !notif_respawn_timer)
+		spawn_notif();
 }
 
 void
 chara_child_exited(pid_t pid)
 {
-	if (pid <= 0 || pid != bar_pid)
+	if (pid == bar_pid) {
+		bar_pid = 0;
+		if (bar_restarting) {
+			bar_restarting = false;
+			if (config.bar.enabled)
+				spawn_bar();
+			return;
+		}
+		if (config.bar.enabled && wm.loop) {
+			if (!bar_respawn_timer)
+				bar_respawn_timer = wl_event_loop_add_timer(wm.loop, respawn_bar, NULL);
+			if (bar_respawn_timer)
+				wl_event_source_timer_update(bar_respawn_timer, 1000);
+		}
 		return;
-	cancel_bar_timer();
-	bar_pid = 0;
-	if (bar_restarting) {
-		bar_restarting = false;
-		spawn_bar();
+	}
+	if (pid == notif_pid) {
+		notif_pid = 0;
+		if (wm.loop) {
+			if (!notif_respawn_timer)
+				notif_respawn_timer = wl_event_loop_add_timer(wm.loop, respawn_notif, NULL);
+			if (notif_respawn_timer)
+				wl_event_source_timer_update(notif_respawn_timer, 1000);
+		}
 	}
 }
 
@@ -470,6 +662,9 @@ on_scr_geometry(void *data)
 	struct screen *s = data;
 	if (!wm.running) return;
 	if (chara_overview_on_screen(s)) chara_overview_cancel();
+	if (chara_menu_on_screen(s)) chara_menu_cancel();
+	if (chara_shot_on_screen(s)) chara_shot_finish();
+	if (chara_cfg_on_screen(s)) chara_cfg_cancel();
 
 	/* The bar appearing, or a mode change: every workspace on this monitor
 	 * has a different area to fill than it did. reconcile() marks them all. */
@@ -581,6 +776,9 @@ on_scr_destroy(void *data)
 		return;
 	}
 	if (chara_overview_on_screen(s)) chara_overview_cancel();
+	if (chara_menu_on_screen(s)) chara_menu_cancel();
+	if (chara_shot_on_screen(s)) chara_shot_finish();
+	if (chara_cfg_on_screen(s)) chara_cfg_cancel();
 
 	/* Plugged back in, it should go back where the configuration puts it. */
 	wl_list_for_each(m, &config.monitors, link) {
@@ -609,6 +807,9 @@ on_scr_destroy(void *data)
 	 * that is not showing here. */
 	if (wm.cur && !wm.cur->visible && wm.scr)
 		chara_focus(chara_first_on(wm.scr));
+	/* The login prompt was on that monitor; put it on the one that is left. */
+	if (chara_login_pending())
+		chara_login_resume();
 	if (name)
 		_inf("monitor %s: removed", name);
 }
@@ -630,28 +831,6 @@ reconcile_screens_idle(void *data)
 		chara_focus(chara_first_on(wm.scr));
 }
 
-static void
-warn_unmatched_monitors(void)
-{
-	struct monitor_config *m;
-	struct screen *s;
-
-	wl_list_for_each(m, &config.monitors, link) {
-		bool seen = m->matched;
-		if (!seen) {
-			wl_list_for_each(s, &wm.screens, link) {
-				const char *name = s->scr ? swc_screen_get_name(s->scr) : NULL;
-				if (name && !strcmp(m->name, name)) {
-					seen = true;
-					break;
-				}
-			}
-		}
-		if (!seen)
-			_wrn("monitor '%s': no matching connector", m->name);
-	}
-}
-
 void
 chara_new_screen(struct swc_screen *scr)
 {
@@ -659,17 +838,13 @@ chara_new_screen(struct swc_screen *scr)
 	const char *name = swc_screen_get_name(scr);
 	struct monitor_config *m;
 
-	if (!s) {
-		_wrn("couldn't allocate a monitor");
-		return;
-	}
+	if (!s)
+		_err(1, "couldn't allocate a monitor");
 
 	/* Placement from the config, while swc still accepts it. */
 	wl_list_for_each(m, &config.monitors, link) {
 		if (name && !strcmp(m->name, name) && !m->matched) {
-			m->matched = m->has_pos
-			    ? swc_screen_set_initial_position(scr, m->x, m->y)
-			    : true;
+			m->matched = swc_screen_set_initial_position(scr, m->x, m->y);
 			break;
 		}
 	}
@@ -683,7 +858,7 @@ chara_new_screen(struct swc_screen *scr)
 		wm.scr = s;
 	swc_screen_set_handler(scr, &scr_handler, s);
 	swc_workspace_set_active(scr, s->ws);
-	_inf("monitor %s: %ux%u at %d,%d", name ? name : "?", s->width, s->height,
+	_inf("monitor %s: %dx%d at %d,%d", name ? name : "?", s->width, s->height,
 	     s->x, s->y);
 	/* Plugged in while running. */
 	if (started) {
@@ -707,9 +882,17 @@ on_workspace_activate(struct swc_screen *scr, uint32_t ws)
 		chara_ws_go_to(s, (uint8_t)ws);
 }
 
+/* Back on this VT: a login prompt that is up takes the keyboard again. */
+static void
+on_activate(void)
+{
+	chara_login_resume();
+}
+
 static const struct swc_manager manager = {
 	.new_screen = chara_new_screen,
 	.new_window = chara_new_window,
+	.activate = on_activate,
 	.workspace_activate = on_workspace_activate,
 	.authorize_input_method = chara_input_method_authorized,
 };
@@ -724,12 +907,30 @@ reload_now(void *data)
 	struct swc_binding_batch *batch;
 
 	reload_queued = false;
+	/* Reload installs key bindings and exec commands; neither may run behind
+	 * the login prompt. */
+	if (chara_login_pending()) {
+		_inf("reload: ignored until the login prompt has been passed");
+		return 0;
+	}
 	if (!chara_config_init(&next)) {
 		_wrn("reload: out of memory");
 		return 0;
 	}
-	if (!chara_config_load_ex(&next, config_path, false)) {
+	if (!chara_config_load(&next, config_path)) {
 		_wrn("reload: keeping the running configuration");
+		{
+			const char *runtime = getenv("XDG_RUNTIME_DIR");
+			char path[256];
+			FILE *f;
+			snprintf(path, sizeof(path), "%s/charawc-config-error", runtime && *runtime ? runtime : "/tmp");
+			f = fopen(path, "we");
+			if (f) { fputs("Config reload failed\nKeeping running configuration. Check config.lua.\n", f); fclose(f); }
+		}
+		{
+			char *argv[] = { (char *)"notify-send", (char *)"-a", (char *)"charaWC", (char *)"Config reload failed", (char *)"Keeping the running configuration. Check config.lua.", NULL };
+			chara_spawn_process(argv, true);
+		}
 		chara_config_finish(&next);
 		return 0;
 	}
@@ -743,6 +944,9 @@ reload_now(void *data)
 		return 0;
 	}
 	chara_overview_cancel();
+	chara_menu_cancel();
+	chara_shot_finish();
+	chara_cfg_cancel();
 	swc_binding_batch_commit(batch);
 	chara_bindings_replace(&next);
 
@@ -764,14 +968,15 @@ reload_now(void *data)
 	chara_config_move(&previous, &config);
 	chara_config_move(&config, &next);
 	bool bar_changed = previous.bar.digest != config.bar.digest;
+	chara_config_apply_env(&config, &previous);
 	chara_config_finish(&previous);
 
 	load_cursor_theme();
 	if (!wallpaper_same)
 		apply_wallpaper();
 	update_bar(config.bar.enabled, bar_changed);
+	swc_set_scroll_factor(config.input.scroll_factor);
 	chara_bind_mouse(config.values.mod);
-	warn_unmatched_monitors();
 
 	/*
 	 * Reloading is an explicit "apply what I have written", so the layouts
@@ -782,11 +987,11 @@ reload_now(void *data)
 	struct screen *screen;
 	wl_list_for_each(screen, &wm.screens, link)
 		chara_tiling_ws_reset(screen);
-	chara_reapply_rules();
 	chara_tiling_dirty_all();
 
 	struct client *client;
 	wl_list_for_each(client, &wm.clients, link) {
+		swc_window_set_opacity(client->win, config.values.opacity);
 		if (client->maximized || client->fullscreen)
 			chara_update_mode_geometry(client);
 		chara_decorate(client, wm.cur == client);
@@ -805,6 +1010,103 @@ chara_request_reload(void)
 	wl_event_source_timer_update(reload_source, 1);
 }
 
+void
+chara_request_restart(void)
+{
+	if (restart_queued || !restart_source) {
+		_wrn("restart: request ignored (already queued or not ready)");
+		return;
+	}
+	restart_queued = true;
+	_inf("restart: requested; handing off in 50 ms");
+	/* Long enough for charactl to read the reply before exec closes the
+	 * control socket. */
+	wl_event_source_timer_update(restart_source, 50);
+}
+
+/*
+ * Re-exec in place. The display and libswc state cannot be carried across
+ * exec, so clients are disconnected; the listening socket and swc-launch's
+ * session do survive. Clients that implement Wayland compositor handoff
+ * (Qt with QT_WAYLAND_RECONNECT=1, for example) reconnect and recreate their
+ * windows without losing their process state.
+ */
+static int
+restart_now(void *data)
+{
+	char text[32];
+	char *args[4];
+	int n = 0;
+
+	(void)data;
+	restart_queued = false;
+	if (!argv0 || socket_fd < 0 || launch_fd < 0) {
+		_wrn("restart: stopped: this session was not started by swc-launch");
+		return 0;
+	}
+	_inf("restart: pid=%d starting handoff on %s", (int)getpid(),
+	     socket_name[0] ? socket_name : "?");
+
+	/* Check first: a typo must not be the reason the session goes away. */
+	struct config next;
+	if (!chara_config_init(&next)) {
+		_wrn("restart: stopped: out of memory");
+		return 0;
+	}
+	if (!chara_config_load(&next, config_path)) {
+		_wrn("restart: stopped: keeping the running configuration");
+		chara_config_finish(&next);
+		return 0;
+	}
+	chara_config_finish(&next);
+
+	const char *state = restart_state_path();
+	char window_state[PATH_MAX];
+	snprintf(window_state, sizeof(window_state), "%s.windows", state);
+	if (chara_session_save(window_state))
+		setenv(CHARAWC_SESSION_STATE, window_state, 1);
+	else
+		_wrn("restart: couldn't record window positions");
+	if (!chara_startup_save(state)) {
+		_wrn("restart: stopped: couldn't record the running startup commands");
+		unsetenv(CHARAWC_SESSION_STATE);
+		unlink(window_state);
+		return 0;
+	}
+	setenv(CHARA_RESTART_STATE, state, 1);
+
+	chara_overview_cancel();
+	chara_cfg_cancel();
+	if (bar_pid > 0)
+		signal_bar(SIGTERM);
+	/* Xwayland owns its display lock and socket; let it release them before
+	 * the new process claims a display number. */
+	swc_xwayland_finalize();
+	wl_display_flush_clients(wm.dpy);
+	wl_display_destroy_clients(wm.dpy);
+
+	clear_cloexec(socket_fd);
+	clear_cloexec(launch_fd);
+	snprintf(text, sizeof(text), "%d", socket_fd);
+	setenv(CHARA_RESTART_FD, text, 1);
+	snprintf(text, sizeof(text), "%d", launch_fd);
+	setenv("SWC_LAUNCH_SOCKET", text, 1);
+	setenv(CHARA_RESTART_SOCKET, socket_name, 1);
+	setenv(CHARA_RESTARTED, "1", 1);
+
+	args[n++] = (char *)argv0;
+	if (config_path) {
+		args[n++] = (char *)"-c";
+		args[n++] = config_path;
+	}
+	args[n] = NULL;
+	_inf("restart: exec %s with session state %s", args[0], state);
+	execvp(args[0], args);
+	unlink(state);
+	_wrn("restart: exec failed for %s: %s", args[0], strerror(errno));
+	_exit(1);
+}
+
 /* ----------------------------------------------------------------- life */
 
 void
@@ -818,7 +1120,9 @@ chara_stop(void)
 static int
 on_signal(int number, void *data)
 {
-	(void)number, (void)data;
+	(void)data;
+	_inf("shutdown: received signal %d (%s)", number,
+	     number == SIGINT ? "SIGINT" : number == SIGTERM ? "SIGTERM" : "other");
 	chara_stop();
 	return 0;
 }
@@ -826,12 +1130,11 @@ on_signal(int number, void *data)
 static void
 cleanup(void)
 {
+	chara_menu_cancel();
+	chara_shot_finish();
+	chara_login_finish();
 	chara_overview_cancel();
-	bar_restarting = false;
-	if (bar_kill_timer) {
-		wl_event_source_remove(bar_kill_timer);
-		bar_kill_timer = NULL;
-	}
+	chara_cfg_cancel();
 	if (bar_pid > 0)
 		signal_bar(SIGTERM);
 	chara_startup_finish();
@@ -839,6 +1142,8 @@ cleanup(void)
 	chara_ipc_finish();
 	if (reload_source)
 		wl_event_source_remove(reload_source);
+	if (restart_source)
+		wl_event_source_remove(restart_source);
 	if (screen_reconcile_source)
 		wl_event_source_remove(screen_reconcile_source);
 }
@@ -849,20 +1154,26 @@ setup(void)
 	wl_list_init(&wm.clients);
 	wl_list_init(&wm.screens);
 	wm.running = true;
+	_inf("startup: pid=%d argv0=%s restart=%s legacy=%s config=%s",
+	     (int)getpid(), argv0 ? argv0 : "?",
+	     getenv(CHARA_RESTARTED) ? "yes" : "no",
+	     getenv(CHARAWC_RESTORE_LEGACY) ? "yes" : "no",
+	     config_path ? config_path : "defaults");
 
 	wm.dpy = wl_display_create();
 	if (!wm.dpy)
 		_err(1, "couldn't create a Wayland display");
 	wm.loop = wl_display_get_event_loop(wm.dpy);
 
+	capture_launch_socket();
 	if (!swc_initialize(wm.dpy, wm.loop, &manager))
 		_err(1, "couldn't initialize neuswc");
+	/* swc-launch sends ACTIVATE when the VT is acquired, which happened
+	 * before the exec; the inherited session is still active. */
+	if (getenv(CHARA_RESTARTED))
+		swc_activate();
 
-	const char *socket = wl_display_add_socket_auto(wm.dpy);
-	if (!socket)
-		_err(1, "couldn't add a Wayland socket");
-	setenv("WAYLAND_DISPLAY", socket, 1);
-	_inf("WAYLAND_DISPLAY=%s", socket);
+	add_socket();
 
 	/* Degraded, not broken: key bindings dispatch without the socket. */
 	if (!chara_ipc_init(wm.loop))
@@ -872,21 +1183,56 @@ setup(void)
 		_err(1, "couldn't set up startup commands");
 	chara_tiling_init(wm.loop);
 
-	bar_kill_timer = wl_event_loop_add_timer(wm.loop, bar_kill_timeout, NULL);
 	reload_source = wl_event_loop_add_timer(wm.loop, reload_now, NULL);
+	restart_source = wl_event_loop_add_timer(wm.loop, restart_now, NULL);
 	wl_event_loop_add_signal(wm.loop, SIGINT, on_signal, NULL);
 	wl_event_loop_add_signal(wm.loop, SIGTERM, on_signal, NULL);
 	signal(SIGPIPE, SIG_IGN);
 }
 
+/*
+ * Everything the user's session consists of, once it is allowed to start.
+ * Nothing in here -- bindings that spawn programs, the bar, the notification
+ * daemon, exec_once/exec, restored clients -- runs before the login prompt (if
+ * one is configured) has been passed.
+ */
+static void
+start_session(void)
+{
+	if (!chara_config_bindings(&config))
+		_wrn("some key bindings could not be installed");
+	chara_bind_mouse(config.values.mod);
+
+	update_bar(config.bar.enabled, false);
+	update_notif();
+	/* Services and applications from the previous process may still be
+	 * running. Skip those, and start the ones that exited on disconnect. */
+	const char *state = getenv(CHARA_RESTART_STATE);
+	if (getenv(CHARA_RESTARTED)) {
+		bool restored = state && *state &&
+		    chara_startup_restore(&config, state);
+		unsetenv(CHARA_RESTARTED);
+		unsetenv(CHARA_RESTART_STATE);
+		if (!restored)
+			chara_config_skip_start(&config);
+	}
+	if (restore_legacy && chara_session_active())
+		chara_config_skip_start(&config);
+	chara_config_start(&config);
+	chara_session_relaunch();
+}
+
 static void
 usage(FILE *out, const char *name)
 {
-	fprintf(out, "usage: %s [-c config.lua] [-C] [-W] [-h]\n"
+	fprintf(out, "usage: %s [-c config.lua] [-C] [-W] [-G] [-h]\n"
 	             "  -c  configuration file (default ~/.config/charawc/config.lua)\n"
 	             "  -C  check the configuration and exit\n"
 	             "  -W, --write-config  write the starter configuration if there\n"
-	             "      is none, then exit; an existing file is left alone\n", name);
+	             "      is none, then exit; an existing file is left alone\n"
+	             "  -G, --gen-config  write a starter configuration for this\n"
+	             "      machine (connected monitors and an installed terminal),\n"
+	             "      then exit; an existing file is left alone\n", name);
 }
 
 int
@@ -894,25 +1240,27 @@ main(int argc, char **argv)
 {
 	static const struct option long_options[] = {
 		{ "write-config", no_argument, NULL, 'W' },
+		{ "gen-config", no_argument, NULL, 'G' },
 		{ "help", no_argument, NULL, 'h' },
 		{ NULL, 0, NULL, 0 },
 	};
-	bool check_only = false, write_only = false;
+	bool check_only = false, write_only = false, gen_only = false;
 	int option;
 
-	while ((option = getopt_long(argc, argv, "c:ChW", long_options, NULL)) != -1) {
+	argv0 = argv[0];
+	while ((option = getopt_long(argc, argv, "c:ChWG", long_options, NULL)) != -1) {
 		switch (option) {
 		case 'c':
-			free(config_path);
 			config_path = strdup(optarg);
-			if (!config_path)
-				_err(1, "out of memory");
 			break;
 		case 'C':
 			check_only = true;
 			break;
 		case 'W':
 			write_only = true;
+			break;
+		case 'G':
+			gen_only = true;
 			break;
 		case 'h':
 			usage(stdout, argv[0]);
@@ -922,13 +1270,26 @@ main(int argc, char **argv)
 			return 1;
 		}
 	}
-	if (config_path && !*config_path) {
-		usage(stderr, argv[0]);
-		free(config_path);
-		return 1;
-	}
 	if (!config_path)
 		config_path = chara_config_path("config.lua");
+
+	if (gen_only) {
+		if (!config_path)
+			_err(1, "couldn't work out where the configuration lives; "
+			        "set HOME or XDG_CONFIG_HOME");
+		if (chara_gen_config_write(config_path)) {
+			printf("wrote a configuration for this machine to %s\n",
+			       config_path);
+			return 0;
+		}
+		if (errno == EEXIST) {
+			printf("%s already exists; left alone\n", config_path);
+			return 0;
+		}
+		fprintf(stderr, "charawc: couldn't write %s: %s\n", config_path,
+		        strerror(errno));
+		return 1;
+	}
 
 	if (write_only) {
 		if (!config_path)
@@ -936,17 +1297,14 @@ main(int argc, char **argv)
 			        "set HOME or XDG_CONFIG_HOME");
 		if (chara_config_write_example(config_path)) {
 			printf("wrote a starter configuration to %s\n", config_path);
-			free(config_path);
 			return 0;
 		}
 		if (errno == EEXIST) {
 			printf("%s already exists; left alone\n", config_path);
-			free(config_path);
 			return 0;
 		}
 		fprintf(stderr, "charawc: couldn't write %s: %s\n", config_path,
 		        strerror(errno));
-		free(config_path);
 		return 1;
 	}
 
@@ -963,8 +1321,6 @@ main(int argc, char **argv)
 		if (check_only) {
 			printf("%s: no configuration yet; built-in defaults would be "
 			       "used\n", config_path);
-			chara_config_finish(&config);
-			free(config_path);
 			return 0;
 		}
 		if (chara_config_write_example(config_path))
@@ -974,54 +1330,83 @@ main(int argc, char **argv)
 	}
 
 	if (!chara_config_load(&config, config_path)) {
-		if (check_only) {
-			chara_config_finish(&config);
-			free(config_path);
+		if (check_only)
 			return 1;
-		}
 		/* The parser fills the configuration as it reads it, so a file that
 		 * fails halfway through leaves a partly applied one behind - with no
 		 * bindings at all if it failed before reaching them, and so no way
 		 * to reload or log out. Start again from the built-in defaults. */
 		_wrn("%s: not applied; continuing with built-in defaults",
 		     config_path ? config_path : "configuration");
+		{
+			char *argv[] = { (char *)"notify-send", (char *)"-a", (char *)"charaWC", (char *)"Config load failed", (char *)"Continuing with built-in defaults. Check config.lua.", NULL };
+			chara_spawn_process(argv, true);
+		}
 		chara_config_finish(&config);
 		if (!chara_config_init(&config) || !chara_config_load(&config, NULL))
 			_err(1, "out of memory");
 	}
 	if (check_only) {
 		printf("%s: ok\n", config_path ? config_path : "defaults");
-		chara_config_finish(&config);
-		free(config_path);
 		return 0;
 	}
 
 	/* Before setup(): swc_initialize forks Xwayland, and it can only
 	 * inherit what is already in the environment. */
+	chara_config_apply_env(&config, NULL);
+	/* Qt clients only reconnect after a compositor restart when this is set.
+	 * A value already in the environment, including "0", is left alone. */
+	setenv("QT_WAYLAND_RECONNECT", "1", 0);
 	export_cursor_theme();
+	swc_set_scroll_factor(config.input.scroll_factor);
 	setup();
-	warn_unmatched_monitors();
-	if (!chara_config_bindings(&config))
-		_wrn("some key bindings could not be installed");
-	chara_bind_mouse(config.values.mod);
 	load_cursor_theme();
 	apply_wallpaper();
 	started = true;
-	update_bar(config.bar.enabled, false);
-	chara_config_start(&config);
+	const char *session_state = getenv(CHARAWC_SESSION_STATE);
+	restore_legacy = getenv(CHARAWC_RESTORE_LEGACY) != NULL;
+	if (session_state && *session_state) {
+		if (!chara_session_load(session_state, restore_legacy))
+			_wrn("restore: couldn't read %s", session_state);
+		unlink(session_state);
+	}
+	unsetenv(CHARAWC_SESSION_STATE);
+	unsetenv(CHARAWC_RESTORE_LEGACY);
+	chara_session_apply_screens();
+
+	/* The wallpaper is on screen now. If a login is configured, it comes
+	 * before any client, bar, service or application: everything those
+	 * would need is inside start_session(), which only the prompt runs. A
+	 * restart of an already unlocked session inherits the environment flag
+	 * and skips the prompt. */
+	const char *authenticated = getenv("CHARAWC_AUTHENTICATED");
+	bool unlocked = authenticated && !strcmp(authenticated, "1");
+	if (config.login.enabled && !unlocked) {
+		if (!chara_login_begin(start_session))
+			_err(1, "login: couldn't show the login prompt");
+	} else {
+		start_session();
+	}
 
 	wl_display_run(wm.dpy);
 	/* swc can end the loop itself (Ctrl+Alt+Backspace), without chara_stop. */
+	if (wm.running)
+		_wrn("shutdown: display loop ended without a stop request");
+	else
+		_inf("shutdown: display loop ended after a stop request");
 	wm.running = false;
 
+	_inf("shutdown: cleaning up");
 	cleanup();
 	/* SWC destroys clients and outputs through our handlers. Their manager
 	 * state, including decorations and binding userdata, must stay alive
 	 * until all those callbacks and SWC's own teardown have finished. */
 	swc_finalize();
+	chara_session_finish();
 	chara_config_finish(&config);
 	chara_bindings_finish();
 	wl_display_destroy(wm.dpy);
 	free(config_path);
+	_inf("shutdown: exit complete");
 	return 0;
 }

@@ -1,6 +1,7 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,11 @@
 #include <unistd.h>
 
 #include "config.h"
+#include "login.h"
+#include "menu.h"
+#include "shot.h"
+#include "cfgeditor.h"
+#include "chara_blood.h"
 
 /* Command table, in enum cmd order. */
 const struct command commands[cmd_last] = {
@@ -57,11 +63,17 @@ const struct command commands[cmd_last] = {
 	[cmd_tile_rows]        = { "tile_rows", cmd_tile_rows, 0, false, "" },
 	[cmd_tile_grid]        = { "tile_grid", cmd_tile_grid, 0, false, "" },
 	[cmd_tile_monocle]     = { "tile_monocle", cmd_tile_monocle, 0, false, "" },
+	[cmd_tile_scrolling]   = { "tile_scrolling", cmd_tile_scrolling, 0, false, "" },
+	[cmd_tile_scrolling_toggle] = { "tile_scrolling_toggle", cmd_tile_scrolling_toggle, 0, false, "" },
 	[cmd_tile_layout_next] = { "tile_layout_next", cmd_tile_layout_next, 0, false, "" },
 	[cmd_tile_layout_prev] = { "tile_layout_prev", cmd_tile_layout_prev, 0, false, "" },
 	[cmd_tile_master_count] = { "tile_master_count", cmd_tile_master_count, 1, false, "<change>" },
 	[cmd_tile_master_ratio] = { "tile_master_ratio", cmd_tile_master_ratio, 1, false, "<percent>" },
 	[cmd_overview]         = { "overview", cmd_overview, 0, false, "" },
+	[cmd_scrshot]          = { "scrshot", cmd_scrshot, 0, false, "" },
+	[cmd_scrshot_region]   = { "scrshot_region", cmd_scrshot_region, 0, false, "" },
+	[cmd_menu]             = { "menu", cmd_menu, 0, false, "" },
+	[cmd_cfg]              = { "config", cmd_cfg, 0, false, "" },
 	[cmd_zoom]             = { "zoom", cmd_zoom, 1, false, "<percent>" },
 	[cmd_get_tiling]       = { "get_tiling", cmd_get_tiling, 0, false, "" },
 	[cmd_get_geometry]     = { "get_geometry", cmd_get_geometry, 0, true, "<window>" },
@@ -76,42 +88,35 @@ const struct command commands[cmd_last] = {
 	[cmd_list_windows]     = { "list_windows", cmd_list_windows, 0, false, "" },
 	[cmd_list_monitors]    = { "list_monitors", cmd_list_monitors, 0, false, "" },
 	[cmd_reload]           = { "reload", cmd_reload, 0, false, "" },
+	[cmd_restart]          = { "restart", cmd_restart, 0, false, "" },
+	[cmd_lock]             = { "lock", cmd_lock, 0, false, "" },
 	[cmd_quit]             = { "quit", cmd_quit, 0, false, "" },
 };
 
-#if defined(__GNUC__) || defined(__clang__)
-#define IPC_PRINTF(fmt, args) __attribute__((format(printf, fmt, args)))
-#else
-#define IPC_PRINTF(fmt, args)
-#endif
-
-static void
-set_ok_empty(status *out)
+/* Not zero-initialised: vsnprintf terminates the message, and clearing all
+ * MAXSIZE bytes of it on every reply was most of what a reply cost. */
+static status
+ok(const char *fmt, ...)
 {
-	out->ok = true;
-	out->msg[0] = '\0';
-}
-
-IPC_PRINTF(2, 3)
-static void
-set_ok(status *out, const char *fmt, ...)
-{
-	out->ok = true;
+	status s;
+	s.ok = true;
 	va_list list;
 	va_start(list, fmt);
-	vsnprintf(out->msg, sizeof(out->msg), fmt, list);
+	vsnprintf(s.msg, sizeof(s.msg), fmt, list);
 	va_end(list);
+	return s;
 }
 
-IPC_PRINTF(2, 3)
-static void
-set_fail(status *out, const char *fmt, ...)
+static status
+fail(const char *fmt, ...)
 {
-	out->ok = false;
+	status s;
+	s.ok = false;
 	va_list list;
 	va_start(list, fmt);
-	vsnprintf(out->msg, sizeof(out->msg), fmt, list);
+	vsnprintf(s.msg, sizeof(s.msg), fmt, list);
 	va_end(list);
+	return s;
 }
 
 static bool
@@ -164,31 +169,37 @@ layout_of(enum cmd command)
 	case cmd_tile_rows:    return TILE_ROWS;
 	case cmd_tile_grid:    return TILE_GRID;
 	case cmd_tile_monocle: return TILE_MONOCLE;
+	case cmd_tile_scrolling: return TILE_SCROLLING;
 	default:               return TILE_MASTER;
 	}
 }
 
-/* A window keeps its own geometry unless it is fullscreen, maximized or tiled. */
-static void
-place(struct client *c, struct swc_rectangle g, status *out)
+/* A window keeps its own geometry unless it is fullscreen or maximized. */
+static status
+place(struct client *c, struct swc_rectangle g)
 {
-	if (c->fullscreen || c->maximized) {
-		set_fail(out, "window is fullscreen or maximized");
-		return;
-	}
+	if (c->fullscreen || c->maximized)
+		return fail("window is fullscreen or maximized");
 	/* The layout owns a tiled window's cell: moved here it would sit over
 	 * its neighbours until the next arrange put it back. */
-	if (c->tiled) {
-		set_fail(out, "window is tiled");
-		return;
-	}
-	if (g.width < 1 || g.height < 1) {
-		set_fail(out, "size must be positive");
-		return;
-	}
+	if (c->tiled)
+		return fail("window is tiled");
+	if (g.width < 1 || g.height < 1)
+		return fail("size must be positive");
 
 	chara_place(c, g);
-	set_ok_empty(out);
+	return ok("");
+}
+
+static void
+check_blood(const char *fn)
+{
+	int32_t code = blood_last_trap_code();
+	if (code != 0) {
+		fprintf(stderr, "chara_blood: trap %d in %s: %s\n",
+		        code, fn, blood_last_trap_msg());
+		abort();
+	}
 }
 
 /*
@@ -197,41 +208,15 @@ place(struct client *c, struct swc_rectangle g, status *out)
  * title would end it early and have the rest read as lines of their own,
  * and a tab would shift every field after it.
  */
-static void
-copy_printable(const char *text, const char *missing, char *out, size_t size)
+static const char *
+printable(const char *text, const char *missing, char *out, size_t size)
 {
-	const char *src = text ? text : missing;
-	size_t i = 0;
-
-	if (!size)
-		return;
-	for (; src[i] && i + 1 < size; ++i) {
-		unsigned char ch = (unsigned char)src[i];
-		out[i] = (text && (ch < 0x20 || ch == 0x7f)) ? ' ' : (char)ch;
-	}
-	out[i] = '\0';
-}
-
-/* Append a sanitized client string into dst starting at *pos, capping the
- * appended field to max_len bytes and returning false if dst has no room. */
-static bool
-append_printable(char *dst, size_t cap, size_t *pos,
-                 const char *text, const char *missing, size_t max_len)
-{
-	const char *src = text ? text : missing;
-	size_t o = *pos;
-
-	for (size_t i = 0; src[i] && i < max_len; ++i) {
-		if (o + 1 >= cap)
-			return false;
-		unsigned char ch = (unsigned char)src[i];
-		dst[o++] = (text && (ch < 0x20 || ch == 0x7f)) ? ' ' : (char)ch;
-	}
-	if (o >= cap)
-		return false;
-	dst[o] = '\0';
-	*pos = o;
-	return true;
+	if (!text)
+		return missing;
+	blood_ipc_printable((const uint8_t *)text, strlen(text),
+	                    (uint8_t *)out, size);
+	check_blood("printable");
+	return out;
 }
 
 static struct swc_rectangle
@@ -249,8 +234,8 @@ geometry_of(struct client *c)
 	return g;
 }
 
-static void
-dispatch_status(const struct command *cmd, int argc, char **argv, status *out)
+status
+chara_ipc_dispatch(const struct command *cmd, int argc, char **argv)
 {
 	struct client *c = NULL;
 	int32_t a[4] = {0};
@@ -258,30 +243,22 @@ dispatch_status(const struct command *cmd, int argc, char **argv, status *out)
 
 	if (cmd->selects) {
 		const char *selector = argc > 0 ? argv[0] : NULL;
-		if (selector && !*selector) {
-			set_fail(out, "empty window selector");
-			return;
-		}
 		/* Spelled out or left out, "focused" is the same request. */
-		bool named = selector && strcmp(selector, "focused");
+		bool named = selector && *selector && strcmp(selector, "focused");
 
 		c = chara_lookup(selector);
 		first = argc > 0 ? 1 : 0;
 		/* restore with nothing named falls back to the most recently
 		 * minimized window, so no focus is not an error there. A name that
 		 * resolves to nothing still is. */
-		if (!c && (named || cmd->command != cmd_restore)) {
-			set_fail(out, "no such window: %s", selector ? selector : "focused");
-			return;
-		}
+		if (!c && (named || cmd->command != cmd_restore))
+			return fail("no such window: %s", selector ? selector : "focused");
 	}
 	if (cmd->command == cmd_restore && c && !c->minimized &&
 	    (argc == 0 || !strcmp(argv[0], "focused"))) c = NULL;
 	int provided = argc - first;
-	if (provided < cmd->argc || provided > cmd->argc + cmd->optional) {
-		set_fail(out, "usage: %s %s", cmd->name, cmd->usage);
-		return;
-	}
+	if (provided < cmd->argc || provided > cmd->argc + cmd->optional)
+		return fail("usage: %s %s", cmd->name, cmd->usage);
 
 	/* Numeric arguments, when the command takes them. The optional ones are
 	 * read only as far as they were actually given. */
@@ -299,10 +276,8 @@ dispatch_status(const struct command *cmd, int argc, char **argv, status *out)
 			else if (cmd->command == cmd_resize_absolute ||
 			         (cmd->command == cmd_teleport && i >= 2))
 				min = 1, max = 32768;
-			if (!number(argv[first + i], min, max, &a[i])) {
-				set_fail(out, "usage: %s %s", cmd->name, cmd->usage);
-				return;
-			}
+			if (!number(argv[first + i], min, max, &a[i]))
+				return fail("usage: %s %s", cmd->name, cmd->usage);
 		}
 	}
 
@@ -311,206 +286,142 @@ dispatch_status(const struct command *cmd, int argc, char **argv, status *out)
 	struct screen *target = c ? c->scr : chara_active_screen();
 	if (cmd->command != cmd_overview && cmd->command < cmd_get_geometry &&
 	    chara_overview_on_screen(target)) chara_overview_cancel();
+	if (cmd->command != cmd_menu && cmd->command < cmd_get_geometry &&
+	    chara_menu_active()) chara_menu_cancel();
+	if (cmd->command != cmd_scrshot_region && cmd->command < cmd_get_geometry &&
+	    chara_shot_active()) chara_shot_finish();
+	if (cmd->command != cmd_cfg && cmd->command < cmd_get_geometry &&
+	    chara_cfg_active()) chara_cfg_cancel();
 
 	struct swc_rectangle g;
+	char label[CHARA_NAME_MAX + 16];
+	char text[MAXSIZE / 2], app_id[CHARA_APP_ID_MAX * 4];
 
 	switch (cmd->command) {
 	case cmd_move:
 		g = geometry_of(c);
 		g.x += a[0];
 		g.y += a[1];
-		place(c, g, out);
-		return;
+		return place(c, g);
 	case cmd_move_absolute:
 		g = geometry_of(c);
 		g.x = a[0];
 		g.y = a[1];
-		place(c, g, out);
-		return;
+		return place(c, g);
 	case cmd_resize:
 		g = geometry_of(c);
 		g.width = (int32_t)g.width + a[0] > 0 ? g.width + a[0] : 1;
 		g.height = (int32_t)g.height + a[1] > 0 ? g.height + a[1] : 1;
-		place(c, g, out);
-		return;
+		return place(c, g);
 	case cmd_resize_absolute:
 		g = geometry_of(c);
 		g.width = a[0];
 		g.height = a[1];
-		place(c, g, out);
-		return;
+		return place(c, g);
 	case cmd_teleport:
-		place(c, (struct swc_rectangle){ a[0], a[1], a[2], a[3] }, out);
-		return;
+		return place(c, (struct swc_rectangle){ a[0], a[1], a[2], a[3] });
 	case cmd_center: {
 		struct screen *s = c->scr;
-		if (!s || !s->scr) {
-			set_fail(out, "window is not on a monitor");
-			return;
-		}
+		if (!s || !s->scr)
+			return fail("window is not on a monitor");
 		struct swc_rectangle area = s->scr->usable_geometry;
 		g = geometry_of(c);
 		g.x = area.x + ((int32_t)area.width - (int32_t)g.width) / 2;
 		g.y = area.y + ((int32_t)area.height - (int32_t)g.height) / 2;
-		place(c, g, out);
-		return;
+		return place(c, g);
 	}
 	case cmd_fullscreen:
 		chara_set_fullscreen(c, !c->fullscreen, NULL);
-		set_ok_empty(out);
-		return;
+		return ok("");
 	case cmd_maximize:
 		chara_set_maximized(c, !c->maximized);
-		set_ok_empty(out);
-		return;
+		return ok("");
 	case cmd_pin:
 		chara_set_pinned(c, !c->pinned);
-		set_ok(out, "%s", c->pinned ? "pinned" : "unpinned");
-		return;
+		return ok(c->pinned ? "pinned" : "unpinned");
 	case cmd_minimize:
 		chara_minimize(c);
-		set_ok_empty(out);
-		return;
+		return ok("");
 	case cmd_restore:
 		chara_restore(c);
-		set_ok_empty(out);
-		return;
+		return ok("");
 	case cmd_hide:
 		chara_set_hidden(c, true);
-		set_ok_empty(out);
-		return;
+		return ok("");
 	case cmd_show:
 		chara_set_hidden(c, false);
 		chara_bring_up(c);
-		set_ok_empty(out);
-		return;
+		return ok("");
 	case cmd_raise:
-		if (!c->visible || c->hidden || c->minimized) {
-			set_fail(out, "window is not visible");
-			return;
-		}
-		/* swc_window_raise() returns void, so charaWC cannot detect when
-		 * the window was already at the top of its layer. */
 		swc_window_raise(c->win);
-		set_ok_empty(out);
-		return;
-	case cmd_lower: {
-		if (!c->visible || c->hidden || c->minimized) {
-			set_fail(out, "window is not visible");
-			return;
-		}
-		bool has_peer = false;
-		struct client *other;
-		wl_list_for_each(other, &wm.clients, link) {
-			if (other != c && other->visible && !other->hidden &&
-			    !other->minimized && other->pinned == c->pinned) {
-				has_peer = true;
-				break;
-			}
-		}
-		if (!has_peer) {
-			set_fail(out, "%s", c->pinned ?
-			         "no other pinned window to lower below" :
-			         "no other visible window to lower below");
-			return;
-		}
-		/* swc_window_stack() steps one position towards the back within the
-		 * window's layer and returns void, so charaWC cannot detect when
-		 * the window was already at the bottom of that layer. */
+		return ok("");
+	case cmd_lower:
 		swc_window_stack(c->win, 1);
-		set_ok_empty(out);
-		return;
-	}
+		return ok("");
 	case cmd_close:
 		swc_window_close(c->win);
-		set_ok_empty(out);
-		return;
+		return ok("");
 	case cmd_focus:
 		chara_bring_up(c);
 		chara_focus(c);
-		set_ok_empty(out);
-		return;
+		return ok("");
 	case cmd_focus_next:
 		chara_focus_step(1);
-		set_ok_empty(out);
-		return;
+		return ok("");
 	case cmd_focus_prev:
 		chara_focus_step(-1);
-		set_ok_empty(out);
-		return;
+		return ok("");
 	case cmd_unfocus:
 		chara_focus(NULL);
-		set_ok_empty(out);
-		return;
+		return ok("");
 	case cmd_workspace:
 		chara_ws_go_to(chara_active_screen(), (uint8_t)a[0]);
-		set_ok_empty(out);
-		return;
+		return ok("");
 	case cmd_move_workspace:
 		chara_ws_move_to((uint8_t)a[0], c);
-		set_ok_empty(out);
-		return;
+		return ok("");
 
 	/* ------------------------------------------------------------ tiling */
 	case cmd_tile:
-		if (!chara_tiling_set(c, !c->tiled)) {
-			set_fail(out, "the window would not change");
-			return;
-		}
-		set_ok(out, "%s", c->tiled ? "tiled" : "floating");
-		return;
+		if (!chara_tiling_set(c, !c->tiled))
+			return fail("the window would not change");
+		return ok(c->tiled ? "tiled" : "floating");
 	case cmd_tile_workspace: {
 		struct screen *s = chara_active_screen();
 		uint8_t ws = chara_active_ws();
 		bool on;
 
-		if (!s) {
-			set_fail(out, "no monitor");
-			return;
-		}
+		if (!s)
+			return fail("no monitor");
 		on = !chara_tiling_ws_enabled(s, ws);
 		chara_tiling_ws_enable(s, ws, on);
-		set_ok(out, "workspace %u %s", ws, on ? "tiling" : "floating");
-		return;
+		return ok("workspace %u %s", ws, on ? "tiling" : "floating");
 	}
 	case cmd_tile_promote:
-		if (!chara_tiling_promote(c)) {
-			set_fail(out, "nothing to promote it over");
-			return;
-		}
-		set_ok_empty(out);
-		return;
+		if (!chara_tiling_promote(c))
+			return fail("nothing to promote it over");
+		return ok("");
 	case cmd_tile_swap:
-		if (!chara_tiling_swap(c, wm.cur)) {
-			set_fail(out, "both windows must be tiled on the same workspace");
-			return;
-		}
-		set_ok_empty(out);
-		return;
+		if (!chara_tiling_swap(c, wm.cur))
+			return fail("both windows must be tiled on the same workspace");
+		return ok("");
 	case cmd_tile_equalize:
 		chara_tiling_equalize(chara_active_screen(), chara_active_ws());
-		set_ok_empty(out);
-		return;
+		return ok("");
 	case cmd_focus_left:
 	case cmd_focus_right:
 	case cmd_focus_up:
 	case cmd_focus_down:
-		if (!chara_focus_dir(direction_of(cmd->command))) {
-			set_fail(out, "nothing that way");
-			return;
-		}
-		set_ok_empty(out);
-		return;
+		if (!chara_focus_dir(direction_of(cmd->command)))
+			return fail("nothing that way");
+		return ok("");
 	case cmd_tile_move_left:
 	case cmd_tile_move_right:
 	case cmd_tile_move_up:
 	case cmd_tile_move_down:
-		if (!chara_tiling_move_dir(c, direction_of(cmd->command))) {
-			set_fail(out, "nowhere to move it");
-			return;
-		}
-		set_ok_empty(out);
-		return;
+		if (!chara_tiling_move_dir(c, direction_of(cmd->command)))
+			return fail("nowhere to move it");
+		return ok("");
 	case cmd_tile_resize_left:
 	case cmd_tile_resize_right:
 	case cmd_tile_resize_up:
@@ -519,22 +430,26 @@ dispatch_status(const struct command *cmd, int argc, char **argv, status *out)
 		 * is what a key binding wants. */
 		int32_t pixels = provided >= 1 ? a[0] : config.tiling.resize_step;
 
-		if (!chara_tiling_resize_dir(c, direction_of(cmd->command), pixels)) {
-			set_fail(out, "no fence on that side to move");
-			return;
-		}
-		set_ok_empty(out);
-		return;
+		if (!chara_tiling_resize_dir(c, direction_of(cmd->command), pixels))
+			return fail("no fence on that side to move");
+		return ok("");
 	}
 	case cmd_tile_master:
 	case cmd_tile_columns:
 	case cmd_tile_rows:
 	case cmd_tile_grid:
 	case cmd_tile_monocle:
+	case cmd_tile_scrolling:
 		chara_tiling_set_layout(chara_active_screen(), chara_active_ws(),
 		                        layout_of(cmd->command));
-		set_ok(out, "%s", tile_layout_name(layout_of(cmd->command)));
-		return;
+		return ok("%s", tile_layout_name(layout_of(cmd->command)));
+	case cmd_tile_scrolling_toggle: {
+		struct screen *s = chara_active_screen();
+		struct tile_ws *t = chara_tiling_ws(s, chara_active_ws());
+
+		chara_tiling_toggle_scrolling(s, chara_active_ws());
+		return ok("%s", t ? tile_layout_name(t->layout) : "");
+	}
 	case cmd_tile_layout_next:
 	case cmd_tile_layout_prev: {
 		struct screen *s = chara_active_screen();
@@ -543,208 +458,169 @@ dispatch_status(const struct command *cmd, int argc, char **argv, status *out)
 		chara_tiling_cycle_layout(s, chara_active_ws(),
 		    cmd->command == cmd_tile_layout_next ? 1 : -1);
 		t = chara_tiling_ws(s, chara_active_ws());
-		if (t)
-			set_ok(out, "%s", tile_layout_name(t->layout));
-		else
-			set_fail(out, "no monitor");
-		return;
+		return t ? ok("%s", tile_layout_name(t->layout)) : fail("no monitor");
 	}
 	case cmd_tile_master_count:
 		if (!chara_tiling_master_count(chara_active_screen(), chara_active_ws(),
-		                               a[0])) {
-			set_fail(out, "the master count would not change");
-			return;
-		}
-		set_ok_empty(out);
-		return;
+		                               a[0]))
+			return fail("the master count would not change");
+		return ok("");
 	case cmd_overview:
-		if (chara_overview_toggle())
-			set_ok_empty(out);
-		else
-			set_fail(out, "overview unavailable or no matching windows");
-		return;
+		return chara_overview_toggle() ? ok("") : fail("overview unavailable or no matching windows");
+	case cmd_scrshot:
+		if (!chara_shot_full())
+			return fail("screenshot failed");
+		return ok("choose copy, save or drag");
+	case cmd_scrshot_region:
+		if (!chara_shot_region_begin())
+			return fail("region screenshot unavailable");
+		return ok("click two corners; Esc cancels");
+	case cmd_menu:
+		if (!chara_menu_begin())
+			return fail("menu unavailable");
+		return ok("");
+	case cmd_cfg:
+		if (!chara_cfg_begin())
+			return fail("config editor unavailable");
+		return ok("");
 	case cmd_zoom:
 		/*
 		 * swc clamps to a tenth and ten times over; refusing outside that
 		 * here means `zoom 5` says so rather than quietly becoming `zoom 10`.
 		 */
-		if (a[0] < 10 || a[0] > 1000) {
-			set_fail(out, "zoom must be between 10 and 1000 percent");
-			return;
-		}
+		if (a[0] < 10 || a[0] > 1000)
+			return fail("zoom must be between 10 and 1000 percent");
 		swc_set_zoom(a[0] / 100.0f);
-		set_ok_empty(out);
-		return;
+		return ok("");
 	case cmd_tile_master_ratio:
 		if (!chara_tiling_master_ratio(chara_active_screen(), chara_active_ws(),
-		                               a[0])) {
-			set_fail(out, "the master ratio would not change");
-			return;
-		}
-		set_ok_empty(out);
-		return;
+		                               a[0]))
+			return fail("the master ratio would not change");
+		return ok("");
 	case cmd_get_tiling: {
 		struct screen *s = chara_active_screen();
 		uint8_t ws = chara_active_ws();
 		struct tile_ws *t = chara_tiling_ws(s, ws);
 
-		if (!t) {
-			set_fail(out, "no monitor");
-			return;
-		}
-		set_ok(out, "%s\t%u\t%s %u %.2f\t%s", tile_layout_name(t->layout),
-		       chara_tiling_count(s, ws), tile_side_name(t->master_side),
-		       t->master_count, t->master_ratio,
-		       chara_tiling_ws_enabled(s, ws) ? "on" : "off");
-		return;
+		if (!t)
+			return fail("no monitor");
+		return ok("%s\t%u\t%s %u %.2f\t%s", tile_layout_name(t->layout),
+		          chara_tiling_count(s, ws), tile_side_name(t->master_side),
+		          t->master_count, t->master_ratio,
+		          chara_tiling_ws_enabled(s, ws) ? "on" : "off");
 	}
 	case cmd_get_geometry:
 		g = geometry_of(c);
-		set_ok(out, "%d %d %u %u", g.x, g.y, g.width, g.height);
-		return;
+		return ok("%d %d %u %u", g.x, g.y, g.width, g.height);
 	case cmd_get_pid:
-		set_ok(out, "%ld", (long)swc_window_get_pid(c->win));
-		return;
+		return ok("%ld", (long)swc_window_get_pid(c->win));
 	case cmd_get_title:
-		out->ok = true;
-		copy_printable(c->win->title, "", out->msg, sizeof(out->msg));
-		return;
+		return ok("%s", printable(c->win->title, "", text, sizeof(text)));
 	case cmd_get_app_id:
-		out->ok = true;
-		copy_printable(c->win->app_id, "", out->msg, sizeof(out->msg));
-		return;
-	case cmd_get_id: {
-		char label[CHARA_NAME_MAX + 16];
+		return ok("%s", printable(c->win->app_id, "", app_id, sizeof(app_id)));
+	case cmd_get_id:
 		chara_client_label(c, label, sizeof(label));
-		set_ok(out, "%s", label);
-		return;
-	}
-	case cmd_get_focus: {
-		char label[CHARA_NAME_MAX + 16];
+		return ok("%s", label);
+	case cmd_get_focus:
 		chara_client_label(wm.cur, label, sizeof(label));
-		set_ok(out, "%s", label);
-		return;
-	}
+		return ok("%s", label);
 	case cmd_get_workspace:
-		set_ok(out, "%u", chara_active_ws());
-		return;
+		return ok("%u", chara_active_ws());
 	case cmd_get_screen_geometry: {
 		struct screen *s = chara_active_screen();
-		if (!s) {
-			set_fail(out, "no monitor");
-			return;
-		}
-		set_ok(out, "%d %d %u %u", s->x, s->y, s->width, s->height);
-		return;
+		if (!s)
+			return fail("no monitor");
+		return ok("%d %d %u %u", s->x, s->y, s->width, s->height);
 	}
 	case cmd_get_cursor_position: {
 		int32_t x, y;
-		if (!swc_cursor_position(&x, &y)) {
-			set_fail(out, "cursor position unavailable");
-			return;
-		}
-		set_ok(out, "%d %d", wl_fixed_to_int(x), wl_fixed_to_int(y));
-		return;
+		if (!swc_cursor_position(&x, &y))
+			return fail("cursor position unavailable");
+		return ok("%d %d", x / 256, y / 256);
 	}
 	case cmd_list_windows: {
-		char label[CHARA_NAME_MAX + 16];
+		status s;
 		size_t o = 0;
-		struct client *other;
 
-		set_ok_empty(out);
+		s.ok = true;
+		s.msg[0] = '\0';
+		struct client *other;
 		wl_list_for_each(other, &wm.clients, link) {
-			size_t line_start = o;
 			chara_client_label(other, label, sizeof(label));
 			g = geometry_of(other);
-			int n = snprintf(out->msg + o, sizeof(out->msg) - o,
-			    "%s%s\t%u\t%d %d %u %u\t",
+			int n = snprintf(s.msg + o, sizeof(s.msg) - o,
+			    "%s%s\t%u\t%d %d %u %u\t%s\t%s",
 			    o ? "\n" : "", label, other->ws,
-			    g.x, g.y, g.width, g.height);
-			if (n < 0 || (size_t)n >= sizeof(out->msg) - o) {
-				out->msg[line_start] = '\0'; /* whole lines only, not half of one */
+			    g.x, g.y, g.width, g.height,
+			    printable(other->win->app_id, "-", app_id, sizeof(app_id)),
+			    printable(other->win->title, "-", text, sizeof(text)));
+			if (n < 0 || (size_t)n >= sizeof(s.msg) - o) {
+				s.msg[o] = '\0'; /* whole lines only, not half of one */
 				break;
 			}
 			o += (size_t)n;
-			if (!append_printable(out->msg, sizeof(out->msg), &o,
-			                      other->win->app_id, "-",
-			                      CHARA_APP_ID_MAX * 4 - 1) ||
-			    o + 1 >= sizeof(out->msg)) {
-				out->msg[line_start] = '\0';
-				break;
-			}
-			out->msg[o++] = '\t';
-			out->msg[o] = '\0';
-			if (!append_printable(out->msg, sizeof(out->msg), &o,
-			                      other->win->title, "-",
-			                      MAXSIZE / 2 - 1)) {
-				out->msg[line_start] = '\0';
-				break;
-			}
 		}
-		return;
+		return s;
 	}
 	case cmd_list_monitors: {
+		status s;
 		size_t o = 0;
-		struct screen *other;
 
-		set_ok_empty(out);
+		s.ok = true;
+		s.msg[0] = '\0';
+		struct screen *other;
 		wl_list_for_each(other, &wm.screens, link) {
-			int n = snprintf(out->msg + o, sizeof(out->msg) - o,
+			int n = snprintf(s.msg + o, sizeof(s.msg) - o,
 			    "%s%s\t%d %d %u %u\tworkspace %u",
 			    o ? "\n" : "",
 			    other->scr ? swc_screen_get_name(other->scr) : "?",
 			    other->x, other->y, other->width, other->height, other->ws);
-			if (n < 0 || (size_t)n >= sizeof(out->msg) - o) {
-				out->msg[o] = '\0'; /* whole lines only, not half of one */
+			if (n < 0 || (size_t)n >= sizeof(s.msg) - o) {
+				s.msg[o] = '\0'; /* whole lines only, not half of one */
 				break;
 			}
 			o += (size_t)n;
 		}
-		return;
+		return s;
 	}
 	case cmd_reload:
 		chara_request_reload();
-		set_ok_empty(out);
-		return;
+		return ok("");
+	case cmd_restart:
+		chara_request_restart();
+		return ok("");
+	case cmd_lock:
+		if (!chara_login_lock())
+			return fail("already locked, or no monitor to show the prompt on");
+		return ok("");
 	case cmd_quit:
+		_inf("shutdown: quit requested over IPC");
 		chara_stop();
-		set_ok_empty(out);
-		return;
+		return ok("");
 	default:
-		set_fail(out, "unknown command");
-		return;
+		return fail("unknown command");
 	}
-}
-
-status
-chara_ipc_dispatch(const struct command *cmd, int argc, char **argv)
-{
-	status out;
-	dispatch_status(cmd, argc, argv, &out);
-	return out;
 }
 
 /* ------------------------------------------------------------- transport */
 
 #define IPC_MAX_CONNECTIONS 64
 #define IPC_TIMEOUT_MS 10000
-#define IPC_OUTPUT_INITIAL 512
 #define IPC_OUTPUT_LIMIT (16 * MAXSIZE)
 
 struct connection {
 	struct wl_list link;
 	struct wl_event_source *source, *timeout;
 	int fd;
-	size_t used, output_used, output_sent, output_cap;
+	size_t used, output_used, output_sent;
 	bool eof;
 	char buffer[MAXSIZE + 1];
-	char *output;
+	char output[IPC_OUTPUT_LIMIT];
 };
 static struct wl_list connections = { &connections, &connections };
 static unsigned connection_count;
 
 static int listen_fd = -1;
-static char bound_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 static struct wl_event_source *listen_source;
 static struct wl_event_source *resume_timer;
 static struct wl_event_loop *event_loop;
@@ -760,7 +636,6 @@ connection_close(struct connection *conn)
 	wl_list_remove(&conn->link);
 	--connection_count;
 	close(conn->fd);
-	free(conn->output);
 	free(conn);
 }
 
@@ -768,75 +643,61 @@ connection_close(struct connection *conn)
 static int
 split(char *line, char **argv, int max)
 {
-	int argc = 0;
-	char *save = NULL;
-
-	for (char *token = strtok_r(line, " \t", &save); token && argc < max;
-	     token = strtok_r(NULL, " \t", &save))
-		argv[argc++] = token;
+	uint32_t offsets[16];
+	int limit = max;
+	if (limit > 16)
+		limit = 16;
+	if (limit <= 0)
+		return 0;
+	int32_t argc = blood_ipc_split((uint8_t *)line, strlen(line),
+	                               offsets, 16, (uint32_t)limit);
+	check_blood("split");
+	if (argc <= 0)
+		return 0;
+	for (int i = 0; i < argc; ++i)
+		argv[i] = line + offsets[i];
 	return argc;
 }
 
 static bool
-queue_reply_msg(struct connection *conn, bool is_ok, const char *msg)
+queue_reply(struct connection *conn, status result)
 {
-	/* Reclaim bytes sent before appending; never grow past the cap. */
-	if (conn->output_sent) {
-		conn->output_used -= conn->output_sent;
-		memmove(conn->output, conn->output + conn->output_sent, conn->output_used);
+	/* Reclaim bytes sent before appending; never grow per-client storage. */
+	size_t sent = conn->output_sent;
+	size_t msg_len = strnlen(result.msg, sizeof(result.msg));
+	int64_t used = blood_ipc_append_reply(
+	    (uint8_t *)conn->output, sizeof(conn->output),
+	    (uint64_t)conn->output_used, (uint64_t)conn->output_sent,
+	    result.ok, (const uint8_t *)result.msg, msg_len);
+
+	check_blood("queue_reply");
+	if (sent) {
+		conn->output_used -= sent;
 		conn->output_sent = 0;
 	}
-	const char *prefix = is_ok ? "ok" : "error";
-	const char *sep = msg[0] ? " " : "";
-	size_t need = strlen(prefix) + strlen(sep) + strlen(msg) + 2; /* '\n' + '\0' */
-	if (need > IPC_OUTPUT_LIMIT - conn->output_used)
+	if (used < 0)
 		return false;
-	if (conn->output_used + need > conn->output_cap) {
-		size_t cap = conn->output_cap ? conn->output_cap : IPC_OUTPUT_INITIAL;
-		while (cap < conn->output_used + need)
-			cap = cap <= IPC_OUTPUT_LIMIT / 2 ? cap * 2 : IPC_OUTPUT_LIMIT;
-		char *next = realloc(conn->output, cap);
-		if (!next)
-			return false;
-		conn->output = next;
-		conn->output_cap = cap;
-	}
-	size_t room = conn->output_cap - conn->output_used;
-	int n = snprintf(conn->output + conn->output_used, room, "%s%s%s\n",
-	                 prefix, sep, msg);
-	if (n < 0 || (size_t)n >= room)
-		return false;
-	conn->output_used += (size_t)n;
+	conn->output_used = (size_t)used;
 	return true;
-}
-
-static bool
-queue_reply(struct connection *conn, const status *result)
-{
-	return queue_reply_msg(conn, result->ok, result->msg);
 }
 
 static bool
 handle_line(struct connection *conn, char *line)
 {
-	if (strchr(line, '\r'))
-		return queue_reply_msg(conn, false, "control character in request");
 	char *argv[16];
 	int argc = split(line, argv, 16);
-	if (!argc)
-		return queue_reply_msg(conn, false, "empty request");
+	if (!argc) return queue_reply(conn, fail("empty request"));
 	const struct command *cmd = NULL;
 	for (int i = 0; i < cmd_last; ++i)
 		if (commands[i].name && !strcmp(commands[i].name, argv[0])) {
-			cmd = &commands[i];
-			break;
+			cmd = &commands[i]; break;
 		}
-	status result;
-	if (cmd)
-		dispatch_status(cmd, argc - 1, argv + 1, &result);
-	else
-		set_fail(&result, "unknown command: %s", argv[0]);
-	return queue_reply(conn, &result);
+	if (cmd && chara_login_pending() && cmd->command != cmd_lock &&
+	    cmd->command != cmd_quit)
+		return queue_reply(conn, fail("the session is locked"));
+	status result = cmd ? chara_ipc_dispatch(cmd, argc - 1, argv + 1)
+	    : fail("unknown command: %s", argv[0]);
+	return queue_reply(conn, result);
 }
 
 static int
@@ -859,7 +720,7 @@ connection_readable(int fd, uint32_t mask, void *data)
 		if (n == 0) {
 			conn->eof = true;
 			if (conn->used) {
-				if (!queue_reply_msg(conn, false, "request must end with a newline")) goto close;
+				if (!queue_reply(conn, fail("request must end with a newline"))) goto close;
 				conn->used = 0;
 			}
 		}
@@ -877,7 +738,7 @@ connection_readable(int fd, uint32_t mask, void *data)
 			conn->used = strlen(line);
 			memmove(conn->buffer, line, conn->used + 1);
 			if (conn->used + 1 >= sizeof(conn->buffer)) {
-				if (!queue_reply_msg(conn, false, "request too long")) goto close;
+				if (!queue_reply(conn, fail("request too long"))) goto close;
 				conn->eof = true;
 				conn->used = 0;
 			}
@@ -895,11 +756,6 @@ connection_readable(int fd, uint32_t mask, void *data)
 	}
 	if (conn->output_sent == conn->output_used) {
 		conn->output_sent = conn->output_used = 0;
-		if (conn->output_cap > IPC_OUTPUT_INITIAL) {
-			free(conn->output);
-			conn->output = NULL;
-			conn->output_cap = 0;
-		}
 		if (conn->eof) goto close;
 	}
 	uint32_t events = conn->eof ? 0 : WL_EVENT_READABLE;
@@ -956,19 +812,6 @@ listener_readable(int fd, uint32_t mask, void *data)
 			}
 			return 0;
 		}
-		struct ucred cred;
-		socklen_t cred_len = sizeof(cred);
-		if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) < 0 ||
-		    cred_len != sizeof(cred)) {
-			_wrn("ipc: rejecting connection: could not verify peer credentials");
-			close(client);
-			continue;
-		}
-		if (cred.uid != getuid()) {
-			_wrn("ipc: rejecting connection from uid %u", (unsigned)cred.uid);
-			close(client);
-			continue;
-		}
 		if (connection_count >= IPC_MAX_CONNECTIONS) {
 			close(client);
 			back_off();
@@ -1000,62 +843,20 @@ listener_readable(int fd, uint32_t mask, void *data)
 	}
 }
 
-static bool
-check_private_tmp_dir(const char *path)
-{
-	char dir[64];
-	struct stat st;
-	int n = snprintf(dir, sizeof(dir), "/tmp/charawc-%u", (unsigned)getuid());
-
-	if (n < 0 || (size_t)n >= sizeof(dir))
-		return false;
-	if (strncmp(path, dir, (size_t)n) != 0 || path[n] != '/')
-		return true;
-	if (mkdir(dir, 0700) < 0 && errno != EEXIST) {
-		_wrn("ipc: %s: %s", dir, strerror(errno));
-		return false;
-	}
-	if (lstat(dir, &st) < 0) {
-		_wrn("ipc: %s: %s", dir, strerror(errno));
-		return false;
-	}
-	if (!S_ISDIR(st.st_mode) || st.st_uid != getuid() ||
-	    (st.st_mode & 0777) != 0700) {
-		_wrn("ipc: unsafe socket directory: %s", dir);
-		return false;
-	}
-	return true;
-}
-
 bool
 chara_ipc_init(struct wl_event_loop *loop)
 {
 	struct sockaddr_un address = { .sun_family = AF_UNIX };
 	const char *path = chara_socket_path();
-	struct stat st;
 
 	if (!path)
 		return false;
-	int n = snprintf(address.sun_path, sizeof(address.sun_path), "%s", path);
-	if (n < 0 || (size_t)n >= sizeof(address.sun_path)) {
+	if (snprintf(address.sun_path, sizeof(address.sun_path), "%s", path) >=
+	    (int)sizeof(address.sun_path)) {
 		_wrn("ipc: socket path is too long: %s", path);
 		return false;
 	}
-	if (!check_private_tmp_dir(path))
-		return false;
-	if (lstat(path, &st) == 0) {
-		if (!S_ISSOCK(st.st_mode) || st.st_uid != getuid()) {
-			_wrn("ipc: refusing to replace non-socket or foreign path: %s", path);
-			return false;
-		}
-		if (unlink(path) < 0) {
-			_wrn("ipc: %s: %s", path, strerror(errno));
-			return false;
-		}
-	} else if (errno != ENOENT) {
-		_wrn("ipc: %s: %s", path, strerror(errno));
-		return false;
-	}
+	unlink(path);
 	listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 	if (listen_fd < 0) {
 		_wrn("ipc: %s", strerror(errno));
@@ -1073,14 +874,11 @@ chara_ipc_init(struct wl_event_loop *loop)
 		return false;
 	}
 	chmod(path, 0600);
-	memcpy(bound_path, address.sun_path, (size_t)n + 1);
 	event_loop = loop;
 	listen_source = wl_event_loop_add_fd(loop, listen_fd, WL_EVENT_READABLE,
 	                                     listener_readable, NULL);
 	if (!listen_source) {
 		close(listen_fd);
-		unlink(bound_path);
-		bound_path[0] = '\0';
 		listen_fd = -1;
 		return false;
 	}
@@ -1103,10 +901,8 @@ chara_ipc_finish(void)
 		wl_event_source_remove(resume_timer);
 	if (listen_fd >= 0) {
 		close(listen_fd);
-		if (bound_path[0])
-			unlink(bound_path);
+		unlink(chara_socket_path());
 	}
-	bound_path[0] = '\0';
 	listen_source = NULL;
 	resume_timer = NULL;
 	listen_fd = -1;

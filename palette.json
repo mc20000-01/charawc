@@ -1,0 +1,46 @@
+{
+  "name": "sand",
+  "seedHue": 286,
+  "radius": 12,
+  "dark": true,
+  "glass": {
+    "titlebarOpacity": 0.84,
+    "barOpacity": 0.8,
+    "borderOpacity": 0.72,
+    "highlightOpacity": 0.4
+  },
+  "colors": {
+    "canvas": "#000000",
+    "surface": "#0c0c0e",
+    "indigo": "#2e294e",
+    "mauve": "#8f7392",
+    "petal": "#efbcd5",
+    "orchid": "#d7aace",
+    "lilac": "#be97c6",
+    "lavender": "#a27cc4",
+    "purple": "#8661c1",
+    "grape": "#695a94",
+    "charcoal": "#4b5267",
+    "magenta": "#c22887",
+    "mint": "#bcefd5",
+    "sky": "#bcd5ef",
+    "butter": "#efdfbc"
+  },
+  "roles": {
+    "bg": "canvas",
+    "bgAlt": "surface",
+    "bgRaised": "#141418",
+    "fg": "#f6f1f8",
+    "fgMuted": "#d6c3dc",
+    "accent": "primary",
+    "accentAlt": "secondary",
+    "accentDeep": "deep",
+    "accentVivid": "vivid",
+    "border": "#3a3443",
+    "borderFocus": "primary",
+    "danger": "magenta",
+    "success": "mint",
+    "warning": "butter",
+    "info": "sky"
+  }
+}

@@ -26,6 +26,12 @@ struct values {
 	bool     fullscreen_follows_client;
 	/* Keep the border and the titlebar on screen while maximized. */
 	bool     maximize_borders, maximize_titlebar;
+	/* Window content opacity, 0 to 1. Frames keep their own glass alpha. */
+	double   opacity;
+	int32_t  cornerRadius;
+	int32_t  shadowSize;
+	uint32_t shadowColor;
+	int32_t  blurRadius;
 	struct ring rings[CHARA_MAX_RINGS];
 	unsigned ring_count;
 	char     *title_format;
@@ -41,8 +47,12 @@ struct client {
 	unsigned ordinal;                  /* nth window using that name */
 
 	bool visible, hidden, fullscreen, maximized, titlebar, movable, resizable;
+	/* Hidden because the built-in login screen is up, and to be shown once
+	 * it has been passed. Kept apart from `hidden` so that state survives. */
+	bool hidden_by_login;
 	bool placing; /* suppress synchronous geometry callbacks during placement */
 	bool pinned; /* kept above the other windows */
+	bool session_restored; /* a restart record has already been applied */
 	uint64_t minimized; /* zero when normal, otherwise most-recent order */
 	uint64_t focused;   /* zero if never focused, otherwise most-recent order */
 
@@ -101,6 +111,8 @@ struct decor {
 	uint32_t padding;
 	int32_t  offset_x, offset_y;
 	char     *fontname;
+	/* Family supplying glyphs the title font lacks, such as Nerd Font icons. */
+	char     *fallback_font;
 };
 
 struct rule {

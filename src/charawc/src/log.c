@@ -1,6 +1,10 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
+
+#include <swc.h>
+#include <wayland-server.h>
 
 #include "chara.h"
 #include "types.h"
@@ -10,6 +14,13 @@ extern struct wm wm;
 static void
 emit(FILE *out, const char *prefix, const char *msg, va_list list)
 {
+	time_t now = time(NULL);
+	struct tm tm;
+	char stamp[32];
+
+	if (localtime_r(&now, &tm) &&
+	    strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tm))
+		fprintf(out, "%s ", stamp);
 	fputs(prefix, out);
 	vfprintf(out, msg, list);
 	fputc('\n', out);
@@ -42,9 +53,10 @@ _err(int code, const char *msg, ...)
 	emit(stderr, "\033[91mFATAL\033[0m: ", msg, list);
 	va_end(list);
 
-	/* Do not call swc_finalize() or wl_display_terminate() here: _err() may
-	 * be called before swc_initialize() finishes or from inside a swc manager
-	 * callback, where tearing down libswc re-entrantly destroys live objects. */
 	wm.running = false;
+	if (wm.dpy) {
+		swc_finalize();
+		wl_display_terminate(wm.dpy);
+	}
 	exit(code);
 }

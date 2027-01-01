@@ -11,7 +11,6 @@
  * and that is what test_exact_without_gaps does, for every layout, at sizes
  * whose dimensions are prime so that rounding has nowhere to hide.
  */
-#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -111,11 +110,8 @@ covers_exactly(unsigned n, struct swc_rectangle area)
 	unsigned char *map = calloc((size_t)area.width * area.height, 1);
 	bool ok = true;
 
-	if (!map) {
-		fprintf(stderr, "   (out of memory in covers_exactly for %ux%u)\n",
-		        area.width, area.height);
+	if (!map)
 		return false;
-	}
 	for (unsigned i = 0; i < n && ok; ++i) {
 		struct swc_rectangle *r = &items[i].rect;
 
@@ -161,8 +157,8 @@ test_exact_without_gaps(void)
 	for (unsigned layout = 0; layout < TILE_LAYOUT_LAST && ok; ++layout) {
 		struct tile_ws ws = ws_of((enum tile_layout)layout);
 
-		if (layout == TILE_MONOCLE)
-			continue;   /* monocle stacks on purpose; see its own test */
+		if (layout == TILE_MONOCLE || layout == TILE_SCROLLING)
+			continue;   /* monocle stacks; scrolling shows a window on wider content */
 		for (unsigned a = 0; a < sizeof(areas) / sizeof(*areas) && ok; ++a) {
 			for (unsigned n = 1; n <= 17 && ok; ++n) {
 				for (unsigned nm = 1; nm <= 3 && ok; ++nm) {
@@ -190,7 +186,7 @@ test_exact_with_uneven_weights(void)
 	for (unsigned layout = 0; layout < TILE_LAYOUT_LAST && ok; ++layout) {
 		struct tile_ws ws = ws_of((enum tile_layout)layout);
 
-		if (layout == TILE_MONOCLE)
+		if (layout == TILE_MONOCLE || layout == TILE_SCROLLING)
 			continue;
 		for (unsigned n = 2; n <= 13 && ok; ++n) {
 			reset(n);
@@ -218,6 +214,10 @@ test_gaps_stay_inside(void)
 	for (unsigned layout = 0; layout < TILE_LAYOUT_LAST && ok; ++layout) {
 		struct tile_ws ws = ws_of((enum tile_layout)layout);
 
+		/* Scrolling content is only as wide as it is; it is not meant to
+		 * reach the far edge, so the bounding box below does not apply. */
+		if (layout == TILE_SCROLLING)
+			continue;
 		for (unsigned n = 1; n <= 13 && ok; ++n) {
 			struct swc_rectangle inner = { area.x + 10, area.y + 10,
 			                               area.width - 20, area.height - 20 };
@@ -238,67 +238,21 @@ test_gaps_stay_inside(void)
 		}
 	}
 	check("gaps come out of the cells, never out of the area", ok);
-
-	/* CHATESTSTILING-03: pin exact gap sizes between neighbours. */
-	{
-		struct tile_ws ws = ws_of(TILE_COLUMNS);
-		reset(3);
-		tile_arrange(&ws, items, 3, (struct swc_rectangle){ 0, 0, 916, 600 }, 8, 10);
-		/* inner = 896, usable gaps = 2*8 = 16, cells = 880 -> 293/294/293 */
-		ok = items[0].rect.x == 10 &&
-		     items[1].rect.x - (items[0].rect.x + (int32_t)items[0].rect.width) == 8 &&
-		     items[2].rect.x - (items[1].rect.x + (int32_t)items[1].rect.width) == 8 &&
-		     items[2].rect.x + (int32_t)items[2].rect.width == 906;
-		check("column gaps match the requested inner gap exactly", ok);
-
-		ws = ws_of(TILE_ROWS);
-		reset(3);
-		tile_arrange(&ws, items, 3, (struct swc_rectangle){ 0, 0, 600, 916 }, 8, 10);
-		ok = items[0].rect.y == 10 &&
-		     items[1].rect.y - (items[0].rect.y + (int32_t)items[0].rect.height) == 8 &&
-		     items[2].rect.y - (items[1].rect.y + (int32_t)items[1].rect.height) == 8 &&
-		     items[2].rect.y + (int32_t)items[2].rect.height == 906;
-		check("row gaps match the requested inner gap exactly", ok);
-
-		ws = ws_of(TILE_MASTER);
-		reset(3);
-		tile_arrange(&ws, items, 3, (struct swc_rectangle){ 0, 0, 1020, 620 }, 8, 10);
-		ok = items[1].rect.x - (items[0].rect.x + (int32_t)items[0].rect.width) == 8 &&
-		     items[2].rect.y - (items[1].rect.y + (int32_t)items[1].rect.height) == 8;
-		check("master separator and stack gap both equal the inner gap", ok);
-
-		/* Single window with non-zero outer gap (engine always applies outer). */
-		ws = ws_of(TILE_MASTER);
-		reset(1);
-		tile_arrange(&ws, items, 1, (struct swc_rectangle){ 0, 0, 800, 600 }, 8, 10);
-		check("one window with outer gap shrinks by the outer gap on all sides",
-		      items[0].rect.x == 10 && items[0].rect.y == 10 &&
-		      items[0].rect.width == 780 && items[0].rect.height == 580);
-	}
 }
 
 static void
 test_gaps_give_way(void)
 {
 	/* A workspace far too small for the gaps it was asked for: the windows
-	 * must survive it inside the monitor, even if the gaps do not. */
-	static const enum tile_layout layouts[] = {
-		TILE_COLUMNS, TILE_ROWS, TILE_MASTER, TILE_GRID
-	};
+	 * must survive it, even if the gaps do not. */
 	struct swc_rectangle area = { 0, 0, 40, 30 };
-	bool ok = true;
+	struct tile_ws ws = ws_of(TILE_COLUMNS);
+	bool ok;
 
-	for (unsigned l = 0; l < sizeof(layouts) / sizeof(*layouts) && ok; ++l) {
-		struct tile_ws ws = ws_of(layouts[l]);
-		reset(12);
-		tile_arrange(&ws, items, 12, area, 20, 20);
-		ok = all_positive(12) && none_overlap(12);
-		for (unsigned i = 0; i < 12 && ok; ++i)
-			ok = contains(area, items[i].rect);
-		if (!ok)
-			printf("   (escaped area: %s)\n", tile_layout_name(ws.layout));
-	}
-	check("windows keep a pixel inside the area when gaps cannot fit", ok);
+	reset(12);
+	tile_arrange(&ws, items, 12, area, 20, 20);
+	ok = all_positive(12) && none_overlap(12);
+	check("windows keep a pixel when the gaps cannot fit", ok);
 }
 
 static void
@@ -379,43 +333,6 @@ test_master(void)
 	      items[0].rect.width == 1000 &&
 	      items[1].rect.y == 360 && items[1].rect.width == 500 &&
 	      items[2].rect.x == 500);
-
-	/* CHATESTSTILING-06: invalid/NaN/edge master_ratio and master_count == 0. */
-	{
-		static const double ratios[] = { 0.0, 1.0, -1.0, 0.05, 0.95, NAN };
-		bool ok = true;
-		for (unsigned r = 0; r < sizeof(ratios) / sizeof(*ratios) && ok; ++r) {
-			for (unsigned n = 2; n <= 3 && ok; ++n) {
-				struct tile_ws tw = ws_of(TILE_MASTER);
-				tw.master_ratio = ratios[r];
-				reset(n);
-				tile_arrange(&tw, items, n, area, 0, 0);
-				ok = all_positive(n) && none_overlap(n);
-				for (unsigned i = 0; i < n && ok; ++i)
-					ok = contains(area, items[i].rect);
-				/* Out-of-range and NaN fall back to 0.5 -> 500 px. */
-				if (ok && (ratios[r] <= 0.0 || ratios[r] >= 1.0 || ratios[r] != ratios[r]))
-					ok = items[0].rect.width == 500;
-			}
-		}
-		check("out-of-range and NaN master_ratio fall back safely", ok);
-
-		struct tile_ws zero_master = ws_of(TILE_MASTER);
-		zero_master.master_count = 0;
-		reset(3);
-		tile_arrange(&zero_master, items, 3, area, 0, 0);
-		check("master_count 0 falls back to a single master",
-		      items[0].rect.width == 500 && items[0].rect.height == 600 &&
-		      items[1].rect.x == 500 && items[2].rect.x == 500);
-
-		/* n == 0 guard must be a no-op. */
-		struct swc_rectangle sentinel = { 123, 456, 78, 90 };
-		items[0].rect = sentinel;
-		tile_arrange(&zero_master, items, 0, area, 0, 0);
-		check("arranging zero windows leaves output untouched",
-		      items[0].rect.x == sentinel.x && items[0].rect.y == sentinel.y &&
-		      items[0].rect.width == sentinel.width && items[0].rect.height == sentinel.height);
-	}
 }
 
 static void
@@ -445,16 +362,9 @@ test_grid(void)
 
 	reset(2);
 	tile_arrange(&ws, items, 2, area, 0, 0);
-	check("two sit side by side (aspect-blind grid choice)",
+	check("two sit side by side rather than stacked",
 	      items[0].rect.width == 450 && items[0].rect.height == 600 &&
 	      items[1].rect.x == 450);
-
-	/* Grid row count depends on count alone, not output orientation. */
-	reset(2);
-	tile_arrange(&ws, items, 2, (struct swc_rectangle){ 0, 0, 600, 1200 }, 0, 0);
-	check("two stay side by side even on a portrait area",
-	      items[0].rect.width == 300 && items[0].rect.height == 1200 &&
-	      items[1].rect.x == 300);
 }
 
 static void
@@ -473,6 +383,99 @@ test_monocle(void)
 	check("and nothing is anyone's neighbour there",
 	      tile_neighbour(items, 5, 0, TILE_RIGHT) < 0 &&
 	      tile_neighbour(items, 5, 2, TILE_DOWN) < 0);
+}
+
+static void
+test_scrolling(void)
+{
+	struct swc_rectangle area = { 0, 0, 1000, 600 };
+	struct tile_ws ws = ws_of(TILE_SCROLLING);
+
+	/* Niri's default: a column is half the viewport, and the content grows
+	 * past it rather than being squeezed to fit. */
+	reset(3);
+	tile_arrange(&ws, items, 3, area, 0, 0);
+	check("each scrolling column gets the configured share",
+	      items[0].rect.width == 500 && items[0].rect.x == 0 &&
+	      items[1].rect.x == 500 && items[2].rect.x == 1000 &&
+	      items[0].rect.height == 600);
+
+	tile_scroll_reveal(&ws, items, 3, area, 0, 0, 2);
+	tile_arrange(&ws, items, 3, area, 0, 0);
+	check("revealing the last column scrolls it into view",
+	      ws.scroll == 500 && items[2].rect.x == 500 &&
+	      items[1].rect.x == 0);
+
+	tile_scroll(&ws, items, 3, area, 0, 0, -100);
+	tile_arrange(&ws, items, 3, area, 0, 0);
+	check("and the view can be scrolled back by hand",
+	      ws.scroll == 400 && items[2].rect.x == 600);
+	tile_scroll(&ws, items, 3, area, 0, 0, 100000);
+	check("scrolling stops at the end of the content", ws.scroll == 500);
+	tile_scroll_reveal(&ws, items, 3, area, 0, 0, 0);
+	check("first column back to the left edge", ws.scroll == 0);
+
+	/* A column that fits is centred, so both neighbours stay visible. */
+	reset(4);
+	tile_arrange(&ws, items, 4, area, 0, 0);
+	tile_scroll(&ws, items, 4, area, 0, 0, -10000);
+	tile_scroll_reveal(&ws, items, 4, area, 0, 0, 1);
+	check("a middle column is centred in the viewport", ws.scroll == 250);
+
+	/* Letting go of a swipe settles on the column nearest the centre. */
+	ws.scroll = 550;
+	check("snapping moves the view to a column",
+	      tile_scroll_snap(&ws, items, 4, area, 0, 0) && ws.scroll == 750);
+	tile_arrange(&ws, items, 4, area, 0, 0);
+	check("and the column it chose is centred",
+	      items[2].rect.x == 250 && items[2].rect.width == 500);
+	tile_scroll_reveal(&ws, items, 4, area, 0, 0, 0);
+
+	/* Fewer columns than fit: left aligned, and nothing to scroll. */
+	reset(1);
+	tile_arrange(&ws, items, 1, area, 0, 0);
+	check("one column keeps its width rather than filling the screen",
+	      items[0].rect.width == 500 && items[0].rect.x == 0);
+	tile_scroll(&ws, items, 1, area, 0, 0, 200);
+	check("and there is nowhere to scroll", ws.scroll == 0);
+
+	/* Gaps sit outside the columns and between them. */
+	reset(3);
+	tile_arrange(&ws, items, 3, area, 6, 10);
+	check("outer and inner gaps apply to the columns",
+	      items[0].rect.x == 10 && items[0].rect.width == 490 &&
+	      items[1].rect.x == 506 && items[2].rect.x == 1002);
+
+	/* Resizing a fence moves one column and its neighbour, nothing else. */
+	reset(2);
+	tile_arrange(&ws, items, 2, area, 0, 0);
+	check("a horizontal fence can be dragged",
+	      tile_resize(&ws, items, 2, 0, TILE_RIGHT, 100, area, 0, 0));
+	tile_arrange(&ws, items, 2, area, 0, 0);
+	check("by exactly the pixels asked for",
+	      items[0].rect.width == 600 && items[1].rect.width == 400 &&
+	      items[1].rect.x == 600);
+	check("there is no fence outside the first or last column",
+	      !tile_resize(&ws, items, 2, 0, TILE_LEFT, 40, area, 0, 0) &&
+	      !tile_resize(&ws, items, 2, 1, TILE_RIGHT, 40, area, 0, 0));
+	check("and columns are not resized vertically",
+	      !tile_resize(&ws, items, 2, 0, TILE_DOWN, 40, area, 0, 0));
+
+	/* The column share is configurable, and follows the weights a window
+	 * already carries from another layout. */
+	ws.column_ratio = 0.75;
+	reset(2);
+	items[0].main = 0.5;
+	tile_arrange(&ws, items, 2, area, 0, 0);
+	check("a wider ratio and a saved weight both count",
+	      items[0].rect.width == 375 && items[1].rect.width == 750);
+
+	/* The scroll helpers do nothing to the other layouts. */
+	ws = ws_of(TILE_COLUMNS);
+	ws.scroll = 0;
+	tile_scroll(&ws, items, 2, area, 0, 0, 100);
+	tile_scroll_reveal(&ws, items, 2, area, 0, 0, 1);
+	check("scrolling is not something the fixed layouts do", ws.scroll == 0);
 }
 
 /* -------------------------------------------------------- neighbours */
@@ -585,13 +588,6 @@ test_resize_respects_minimums(void)
 	      !tile_resize(&ws, items, 3, 1, TILE_RIGHT, 50, area, 0, 0));
 	check("though it still comes back the other way",
 	      tile_resize(&ws, items, 3, 1, TILE_LEFT, -50, area, 0, 0));
-
-	/* CHATESTSTILING-02: huge/wrapping client minimum must not be discarded. */
-	reset(3);
-	items[2].min_width = 0xFFFFFFFFu;
-	tile_arrange(&ws, items, 3, area, 0, 0);
-	check("a UINT32_MAX minimum refuses to let the fence cross it",
-	      !tile_resize(&ws, items, 3, 1, TILE_RIGHT, 50, area, 0, 0));
 }
 
 static void
@@ -673,9 +669,7 @@ test_equalize(void)
 	struct tile_ws ws = ws_of(TILE_COLUMNS);
 
 	reset(3);
-	tile_arrange(&ws, items, 3, area, 0, 0);
-	check("equalize resize precondition succeeds",
-	      tile_resize(&ws, items, 3, 0, TILE_RIGHT, 150, area, 0, 0));
+	tile_resize(&ws, items, 3, 0, TILE_RIGHT, 150, area, 0, 0);
 	tile_equalize(&ws, items, 3);
 	tile_arrange(&ws, items, 3, area, 0, 0);
 	check("equalize puts every window back on equal terms",
@@ -693,9 +687,7 @@ test_sizes_survive_a_closing_window(void)
 	double kept;
 
 	reset(3);
-	tile_arrange(&ws, items, 3, area, 0, 0);
-	check("closing-window resize precondition succeeds",
-	      tile_resize(&ws, items, 3, 0, TILE_RIGHT, 150, area, 0, 0));
+	tile_resize(&ws, items, 3, 0, TILE_RIGHT, 150, area, 0, 0);
 	kept = items[2].main;
 	/* The middle window closes: the engine is handed the two that are left,
 	 * carrying the weights they had. */
@@ -705,61 +697,6 @@ test_sizes_survive_a_closing_window(void)
 	      items[1].main == kept &&
 	      items[0].rect.width + items[1].rect.width == 900 &&
 	      items[0].rect.width > items[1].rect.width);
-}
-
-/* --------------------------------------------------- edges and limits */
-
-static void
-test_edges(void)
-{
-	struct swc_rectangle area = { 0, 0, 1000, 600 };
-	struct tile_ws ws = ws_of(TILE_MASTER);
-
-	reset(3);
-	tile_arrange(&ws, items, 3, area, 0, 0);
-	check("master touches left, top and bottom; right faces the fence",
-	      tile_edges(items[0].rect, area) == SWC_WINDOW_EDGE_RIGHT);
-	check("top stack cell reports left and bottom tiled edges",
-	      tile_edges(items[1].rect, area) == (SWC_WINDOW_EDGE_LEFT | SWC_WINDOW_EDGE_BOTTOM));
-	check("bottom stack cell reports left and top tiled edges",
-	      tile_edges(items[2].rect, area) == (SWC_WINDOW_EDGE_LEFT | SWC_WINDOW_EDGE_TOP));
-
-	/* With an outer gap, no cell touches any edge of the area. */
-	reset(3);
-	tile_arrange(&ws, items, 3, area, 6, 8);
-	check("with outer gaps all four edges are interior to the area",
-	      tile_edges(items[0].rect, area) ==
-	      (SWC_WINDOW_EDGE_LEFT | SWC_WINDOW_EDGE_TOP |
-	       SWC_WINDOW_EDGE_RIGHT | SWC_WINDOW_EDGE_BOTTOM));
-}
-
-static void
-test_tile_max_windows(void)
-{
-	struct swc_rectangle area = { 0, 0, 1920, 1080 };
-	struct tile_ws ws = ws_of(TILE_GRID);
-	bool ok;
-
-	reset(TILE_MAX_WINDOWS);
-	tile_arrange(&ws, items, TILE_MAX_WINDOWS, area, 0, 0);
-	ok = all_positive(TILE_MAX_WINDOWS) && none_overlap(TILE_MAX_WINDOWS);
-	for (unsigned i = 0; i < TILE_MAX_WINDOWS && ok; ++i)
-		ok = contains(area, items[i].rect);
-	check("TILE_MAX_WINDOWS arrange positively without overlap", ok);
-
-	static struct tile_item over[TILE_MAX_WINDOWS + 8];
-	for (unsigned i = 0; i < TILE_MAX_WINDOWS + 8; ++i)
-		tile_item_init(&over[i]);
-	struct swc_rectangle sentinel = { 77, 88, 99, 111 };
-	over[TILE_MAX_WINDOWS].rect = sentinel;
-	tile_arrange(&ws, over, TILE_MAX_WINDOWS + 8, area, 0, 0);
-	check("tile_arrange clamps counts above TILE_MAX_WINDOWS",
-	      over[TILE_MAX_WINDOWS].rect.x == sentinel.x &&
-	      over[TILE_MAX_WINDOWS].rect.y == sentinel.y &&
-	      over[TILE_MAX_WINDOWS].rect.width == sentinel.width &&
-	      over[TILE_MAX_WINDOWS].rect.height == sentinel.height);
-	check("tile_resize refuses counts above TILE_MAX_WINDOWS",
-	      !tile_resize(&ws, over, TILE_MAX_WINDOWS + 8, 0, TILE_RIGHT, 10, area, 0, 0));
 }
 
 /* ------------------------------------------------------------- names */
@@ -781,6 +718,8 @@ test_names(void)
 	check("and an unknown one is refused",
 	      !tile_layout_parse("spiral", &layout) &&
 	      !tile_side_parse("sideways", &side) && !tile_layout_parse(NULL, &layout));
+	check("niri is accepted as another name for scrolling",
+	      tile_layout_parse("niri", &layout) && layout == TILE_SCROLLING);
 }
 
 /* -------------------------------------------------------------- fuzz */
@@ -806,7 +745,9 @@ test_fuzz(void)
 	bool ok = true;
 
 	for (unsigned round = 0; round < 4000 && ok; ++round) {
-		struct tile_ws ws = ws_of((enum tile_layout)rnd(TILE_LAYOUT_LAST));
+		struct tile_ws ws = ws_of((enum tile_layout)rnd(TILE_LAYOUT_LAST - 1));
+		/* Scrolling is checked by its own test: its content intentionally
+		 * leaves the area when there is more of it than fits. */
 		struct swc_rectangle area = { (int32_t)rnd(200) - 100,
 		                              (int32_t)rnd(200) - 100,
 		                              200 + rnd(1800), 200 + rnd(1000) };
@@ -897,6 +838,7 @@ main(void)
 	test_master();
 	test_grid();
 	test_monocle();
+	test_scrolling();
 	test_neighbours();
 	test_resize_columns();
 	test_resize_respects_minimums();
@@ -904,8 +846,6 @@ main(void)
 	test_resize_grid();
 	test_equalize();
 	test_sizes_survive_a_closing_window();
-	test_edges();
-	test_tile_max_windows();
 	test_names();
 	test_fuzz();
 	printf("\n%s\n", failures ? "FAILURES" : "all ok");

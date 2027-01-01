@@ -1,0 +1,325 @@
+/// Property tests for the Blood buffer and argv helpers.
+namespace chara_blood
+
+priv fn buf_lcg(seed: u64) -> (u64, u64) {
+    let next = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (next, next >> 33)
+}
+
+test "hex encode/decode round-trip and reject malformed tokens" (seed: u64) {
+    let state = seed + 41
+    for round in 0..40 {
+        let (s1, lenv) = buf_lcg(state)
+        state = s1
+        let len = lenv % 32u64
+        let raw: [u8; 32] = [0u8; 32]
+        for i in 0..len {
+            let (sn, v) = buf_lcg(state)
+            state = sn
+            raw[i] = (v % 256).to_u8()
+        }
+        let encoded: [u8; 64] = [0u8; 64]
+        let n = hex_encode(raw[0..len], mut encoded[0..len * 2u64])
+        assert n == (len * 2u64).to_i64()
+        for i in 0..len * 2u64 {
+            let c = encoded[i]
+            assert (c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8)
+        }
+        let decoded: [u8; 33] = [7u8; 33]
+        assert hex_decode(encoded[0..len * 2u64], mut decoded)
+        for i in 0..len { assert decoded[i] == raw[i] }
+        assert decoded[len] == 0u8
+        // A buffer that cannot hold the bytes plus the terminator is refused.
+        let tiny: [u8; 1] = [0u8; 1]
+        if len >= 1u64 {
+            assert !hex_decode(encoded[0..len * 2u64], mut tiny)
+        }
+    }
+
+    let out: [u8; 4] = [9u8; 4]
+    assert hex_decode(b"-", mut out)
+    assert out[0] == 0u8
+
+    let out2: [u8; 4] = [9u8; 4]
+    assert hex_decode(b"", mut out2)
+    assert out2[0] == 0u8
+    assert hex_decode(b"AF", mut out2)
+    assert out2[0] == 175u8 && out2[1] == 0u8
+
+    let out3: [u8; 4] = [9u8; 4]
+    assert !hex_decode(b"abc", mut out3)
+    assert !hex_decode(b"0g", mut out3)
+    assert !hex_decode(b"+a", mut out3)
+    assert !hex_decode(b"0x", mut out3)
+}
+
+test "cmdline split preserves argv boundaries and rejects malformed buffers" (seed: u64) {
+    let sample: [u8; 11] = b"sh\x00-c\x00echo\x00"
+    let offs: [u32; 8] = [0u32; 8]
+    let lens: [u32; 8] = [0u32; 8]
+    let argc = cmdline_split(sample, mut offs, mut lens, 8u32)
+    assert argc == 3
+    assert offs[0] == 0u32 && lens[0] == 2u32
+    assert offs[1] == 3u32 && lens[1] == 2u32
+    assert offs[2] == 6u32 && lens[2] == 4u32
+    for i in 0..3u64 {
+        let start = offs[i].to_u64()
+        let len = lens[i].to_u64()
+        assert len > 0u64 && start + len < sample.len()
+        assert sample[start + len] == 0u8
+        for j in 0..i {
+            assert offs[j].to_u64() + lens[j].to_u64() < start
+        }
+    }
+
+    // Random argv vectors: offsets are ordered, disjoint, in bounds,
+    // positive-length, and each is followed by a NUL terminator.
+    let state = seed + 67
+    for round in 0..40 {
+        let (s1, nv) = buf_lcg(state)
+        state = s1
+        let count = 1u64 + (nv % 8u64)
+        let buf: [u8; 128] = [0u8; 128]
+        let expected: [u8; 128] = [0u8; 128]
+        let want_off: [u32; 8] = [0u32; 8]
+        let want_len: [u32; 8] = [0u32; 8]
+        let at: u64 = 0
+        for i in 0..count {
+            let (s2, lv) = buf_lcg(state)
+            state = s2
+            let len = 1u64 + (lv % 7u64)
+            want_off[i] = at.to_u32()
+            want_len[i] = len.to_u32()
+            for j in 0..len {
+                let (s3, v) = buf_lcg(state)
+                state = s3
+                let ch = (65u64 + (v % 26u64)).to_u8()
+                buf[at + j] = ch
+                expected[at + j] = ch
+            }
+            buf[at + len] = 0u8
+            expected[at + len] = 0u8
+            at += len + 1u64
+        }
+        let offs2: [u32; 8] = [0u32; 8]
+        let lens2: [u32; 8] = [0u32; 8]
+        let argc2 = cmdline_split(buf[0..at], mut offs2, mut lens2, 8u32)
+        assert argc2 == count.to_i32()
+        for i in 0..count {
+            assert offs2[i] == want_off[i] && lens2[i] == want_len[i]
+            let start = offs2[i].to_u64()
+            for j in 0..lens2[i].to_u64() {
+                assert buf[start + j] == expected[start + j]
+            }
+            assert buf[start + lens2[i].to_u64()] == 0u8
+            if i > 0 {
+                assert offs2[i - 1].to_u64() + lens2[i - 1].to_u64() < start
+            }
+        }
+    }
+
+    let o: [u32; 8] = [0u32; 8]
+    let l: [u32; 8] = [0u32; 8]
+    assert cmdline_split(b"abc", mut o, mut l, 8u32) == -1
+    assert cmdline_split(b"", mut o, mut l, 8u32) == -1
+    assert cmdline_split(b"a\x00\x00b\x00", mut o, mut l, 8u32) == -1
+    assert cmdline_split(b"\x00a\x00", mut o, mut l, 8u32) == -1
+    assert cmdline_split(b"a\x00b\x00c\x00", mut o, mut l, 2u32) == -1
+    let small_o: [u32; 1] = [0u32; 1]
+    let small_l: [u32; 1] = [0u32; 1]
+    assert cmdline_split(b"a\x00b\x00", mut small_o, mut small_l, 8u32) == -1
+    // Bytes after the last counted NUL are ignored, as in the original C loop.
+    assert cmdline_split(b"a\x00tail", mut o, mut l, 8u32) == 1
+    assert o[0] == 0u32 && l[0] == 1u32
+}
+
+test "cmdline argument matching consumes one NUL-terminated token" {
+    let fields: [u8; 8] = b"abc\x00def\x00"
+    assert cmdline_match_arg(fields, 0u32, b"abc") == 4
+    assert cmdline_match_arg(fields, 0u32, b"ab") == -1
+    assert cmdline_match_arg(fields, 0u32, b"abcd") == -1
+    assert cmdline_match_arg(fields, 4u32, b"def") == 8
+    assert cmdline_match_arg(fields, 8u32, b"") == -1
+    assert cmdline_match_arg(b"abc", 0u32, b"abc") == -1
+}
+
+test "IPC split bounds tokens, terminates in place, and respects the limit" (seed: u64) {
+    let line: [u8; 20] = b"  focus\tterm:2  \x00\x00\x00\x00"
+    let offs: [u32; 16] = [0u32; 16]
+    let argc = ipc_split(mut line[0..16], mut offs, 16u32)
+    assert argc == 2
+    assert offs[0] == 2u32 && offs[1] == 8u32
+    assert line[2] == 102u8 && line[7] == 0u8
+    assert line[8] == 116u8 && line[14] == 0u8
+
+    let state = seed + 113
+    for round in 0..40 {
+        let (s1, nv) = buf_lcg(state)
+        state = s1
+        let count = 1u64 + (nv % 8u64)
+        let line2: [u8; 128] = [0u8; 128]
+        let want_off: [u32; 8] = [0u32; 8]
+        let want_len: [u32; 8] = [0u32; 8]
+        let at: u64 = 0
+        for i in 0..count {
+            let (s2, sp) = buf_lcg(state)
+            state = s2
+            let spaces = sp % 3u64
+            for _ in 0..spaces {
+                line2[at] = if i & 1 == 0 { 32u8 } else { 9u8 }
+                at += 1u64
+            }
+            let (s3, lv) = buf_lcg(state)
+            state = s3
+            let len = 1u64 + (lv % 6u64)
+            want_off[i] = at.to_u32()
+            want_len[i] = len.to_u32()
+            for j in 0..len {
+                let (s4, v) = buf_lcg(state)
+                state = s4
+                line2[at + j] = (65u64 + (v % 26u64)).to_u8()
+            }
+            at += len
+            if i + 1u64 < count {
+                let (s5, sp2) = buf_lcg(state)
+                state = s5
+                let sep = 1u64 + (sp2 % 3u64)
+                for _ in 0..sep {
+                    line2[at] = if i & 1 == 0 { 32u8 } else { 9u8 }
+                    at += 1u64
+                }
+            }
+        }
+        let offs2: [u32; 16] = [0u32; 16]
+        let limit = count
+        let argc2 = ipc_split(mut line2[0..at], mut offs2, 16u32)
+        assert argc2 == count.to_i32()
+        for i in 0..limit {
+            assert offs2[i] == want_off[i]
+            let start = offs2[i].to_u64()
+            assert line2[start + want_len[i].to_u64()] == 0u8 || start + want_len[i].to_u64() == at
+            if i > 0 {
+                assert offs2[i - 1] < offs2[i]
+            }
+        }
+    }
+
+    let limited: [u8; 7] = b"a b c d"
+    let o: [u32; 16] = [0u32; 16]
+    assert ipc_split(mut limited[0..7], mut o, 2u32) == 2
+    assert o[0] == 0u32 && o[1] == 2u32
+    assert limited[1] == 0u8 && limited[3] == 0u8
+    let spaces: [u8; 4] = b" \t \t"
+    let o2: [u32; 16] = [0u32; 16]
+    assert ipc_split(mut spaces[0..4], mut o2, 16u32) == 0
+}
+
+test "IPC reply append compacts, appends the exact line, and refuses overflow" (seed: u64) {
+    let buf: [u8; 64] = [0u8; 64]
+    let used = ipc_append_reply(mut buf, 0u64, 0u64, true, b"hello")
+    assert used == 9
+    assert buf[0] == 111u8 && buf[1] == 107u8 && buf[2] == 32u8
+    assert buf[3] == 104u8 && buf[7] == 111u8 && buf[8] == 10u8
+
+    let buf2: [u8; 64] = [0u8; 64]
+    let used2 = ipc_append_reply(mut buf2, 0u64, 0u64, false, b"")
+    assert used2 == 6
+    assert buf2[0] == 101u8 && buf2[4] == 114u8 && buf2[5] == 10u8
+
+    let buf3: [u8; 16] = [0u8; 16]
+    let digits: [u8; 5] = b"12345"
+    for i in 0..5u64 { buf3[i] = digits[i] }
+    let used3 = ipc_append_reply(mut buf3, 5u64, 2u64, true, b"z")
+    assert used3 == 8
+    assert buf3[0] == 51u8 && buf3[2] == 53u8
+    assert buf3[3] == 111u8 && buf3[4] == 107u8 && buf3[5] == 32u8
+    assert buf3[6] == 122u8 && buf3[7] == 10u8
+
+    let tiny: [u8; 2] = [0u8; 2]
+    assert ipc_append_reply(mut tiny, 0u64, 0u64, true, b"") == -1
+
+    let state = seed + 157
+    for round in 0..40 {
+        let (s1, uv) = buf_lcg(state)
+        state = s1
+        let used4 = uv % 20u64
+        let sent4 = if used4 == 0u64 { 0u64 } else { uv % (used4 + 1u64) }
+        let out: [u8; 64] = [0u8; 64]
+        for i in 0..used4 {
+            let (s2, v) = buf_lcg(state)
+            state = s2
+            out[i] = (65u64 + (v % 26u64)).to_u8()
+        }
+        let remaining: [u8; 64] = out
+        let (s3, ml) = buf_lcg(state)
+        state = s3
+        let mlen = ml % 9u64
+        let msg: [u8; 9] = [0u8; 9]
+        for i in 0..mlen {
+            let (s4, v) = buf_lcg(state)
+            state = s4
+            msg[i] = (97u64 + (v % 26u64)).to_u8()
+        }
+        let ok = round & 1 == 0
+        let new_used = ipc_append_reply(mut out, used4, sent4, ok, msg[0..mlen])
+        let remain = used4 - sent4
+        let tag_len: u64 = if ok { 2u64 } else { 5u64 }
+        let space: u64 = if mlen > 0u64 { 1u64 } else { 0u64 }
+        let expect = remain + tag_len + space + mlen + 1u64
+        if expect <= 64u64 {
+            assert new_used == expect.to_i64()
+            for i in 0..remain {
+                assert out[i] == remaining[sent4 + i]
+            }
+            let w = remain
+            if ok {
+                assert out[w] == 111u8 && out[w + 1u64] == 107u8
+            } else {
+                assert out[w] == 101u8 && out[w + 4u64] == 114u8
+            }
+            let p = w + tag_len
+            if mlen > 0u64 {
+                assert out[p] == 32u8
+                for i in 0..mlen { assert out[p + 1u64 + i] == msg[i] }
+            }
+            assert out[expect - 1u64] == 10u8
+        } else {
+            assert new_used == -1
+        }
+    }
+}
+
+test "IPC printable keeps reply fields safe, NUL-terminated and bounded" (seed: u64) {
+    let src: [u8; 7] = b"a\tb\nc\x7fd"
+    let out: [u8; 10] = [0u8; 10]
+    let n = ipc_printable(src, mut out)
+    assert n == 7
+    assert out[0] == 97u8 && out[1] == 32u8 && out[2] == 98u8
+    assert out[3] == 32u8 && out[4] == 99u8 && out[5] == 32u8
+    assert out[6] == 100u8 && out[7] == 0u8
+
+    let state = seed + 191
+    for round in 0..40 {
+        let (s1, lv) = buf_lcg(state)
+        state = s1
+        let len = lv % 40u64
+        let text: [u8; 48] = [0u8; 48]
+        for i in 0..len {
+            let (s2, v) = buf_lcg(state)
+            state = s2
+            text[i] = (v % 256).to_u8()
+        }
+        let (s3, sv) = buf_lcg(state)
+        state = s3
+        let size = 1u64 + (sv % 40u64)
+        let dst: [u8; 48] = [7u8; 48]
+        let written = ipc_printable(text[0..len], mut dst[0..size])
+        let valid_len = if len < size - 1u64 { len } else { size - 1u64 }
+        assert written <= valid_len
+        for i in 0..written {
+            let c = dst[i]
+            assert c == 32u8 || (c >= 32u8 && c != 127u8)
+        }
+        assert dst[written] == 0u8
+    }
+}
