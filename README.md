@@ -27,6 +27,9 @@ A small Wayland compositor for Linux, built on
   and combinations of those actions, using Lucide icons.
 - `charactl`, a control client that drives the running session from the shell.
 - `charabar`, a status bar configured through the same configuration file.
+- `charavault`, a companion password manager for the desktop: a local
+  KeepassXC-style encrypted vault, Vaultwarden-compatible sync, a
+  Chromium/Helium extension for autofill, and a fake WebAuthn security key.
 - Monitors can be plugged in and out while running, and listed, turned on or
   off, moved or switched to another mode with `wlr-randr` or `kanshi`
   (wlr-output-management). Running `wlr-randr` also looks for monitors again,
@@ -101,6 +104,9 @@ feature is used: `rofi` (session menu), `wpctl` (volume module),
 Optional: `dbus` for desktop portals and a polkit agent, PipeWire for audio,
 `xorg-server-xwayland` for X11 clients, and libspng for PNG wallpapers.
 
+The companion app `charavault` also needs GTK3, libcurl, json-c, OpenSSL and
+libargon2; importing `.kdbx` files uses `keepassxc-cli` at runtime.
+
 ## Install
 
 ```sh
@@ -151,6 +157,107 @@ A first run writes a starter `~/.config/charawc/config.lua`. To generate one
 for this machine instead -- connected monitors placed left to right, and an
 installed terminal bound to Super+Return -- run `charawc --gen-config`. Check
 either without starting a session with `charawc -C`.
+
+## charaVault (password manager and security key)
+
+`charavault` is a small companion app built by `build.sh` and installed into
+`~/.config/charawc/built/charavault` by `install.sh`. `install.sh` also writes
+`~/.local/share/applications/charavault.desktop`, so the built-in app launcher
+lists charaVault beside the charaWC Config Editor entry.
+
+- **Local vault**: entries and passkeys live in
+  `~/.local/share/charavault/vault.enc`, encrypted with Argon2id from your
+  local vault password. The app settings are in
+  `~/.config/charavault/config.json` (mode 0600).
+- **Background and autologin**: `charavault --background` starts only the
+  socket server with no window; `charavault --autologin` unlocks the local
+  vault at start and syncs with Vaultwarden; `charavault --background
+  --autologin` starts headless and unlocked. `--password-file PATH` reads the
+  local vault password from the first line of a file. `charavault
+  --save-login` (or the unlock-screen checkbox "Save login data to
+  login.json for autologin") writes `~/.config/charavault/login.json` (mode
+  0600) with `server`, `email`, `vault_password`, `vw_password`,
+  `totp_secret`, and optional `vw_client_id` / `vw_client_secret` for a
+  Vaultwarden API key. Autologin reads `CHARAVAULT_PASSWORD`, then
+  `--password-file`, then `login.json` for the local password, and
+  `CHARAVAULT_VW_PASSWORD`, then `login.json` for the Vaultwarden password.
+  The app **Settings** dialog sets `"autologin": true/false` in
+  `config.json`: when true, the app and `--background` try to unlock from the
+  saved login data on start; when false, the app asks for the password. The
+  same dialog sets `"sync_interval_minutes"` (default 15, 0 = off): while
+  unlocked and synced, charaVault syncs again every that many minutes; the
+  last successful sync time is saved as `"last_sync"` and shown in the socket
+  `status` reply. The dialog can also save the current login data now. The unlock screen has an
+  "Open Vaultwarden in browser" button; log in there and the extension can
+  offer to save the Vaultwarden login (also updating `login.json` when the
+  site host matches the Vaultwarden server).
+- **Authenticator keys (TOTP)**: entries can hold a 6-digit authenticator
+  key as a base32 secret or `otpauth://totp/...` URI. Use **Add
+  Authenticator** in the app (or the TOTP field in Edit Entry); the details
+  pane shows the live code and **Copy TOTP** copies it. In the extension
+  popup use **+ Auth key** to paste a string or URI, **Upload QR image**,
+  or **Use camera** to scan a QR code. On web pages the content script looks
+  for visible `otpauth://totp/...` strings and QR-code images with QR/TOTP
+  hints and shows an "+ Auth key" button to add the key; entries with a key
+  show a live code button in the popup. On login pages the extension finds
+  one-time code boxes (single input or 6 separate digit boxes), shows a
+  "CV code" button near them, fills the code on click, and fills it
+  automatically on focus when exactly one site key exists. The popup has a
+  **Fill Code** button for entries with an authenticator key.
+- **SSH key unlock**: charaVault can also unlock with an SSH private key
+  instead of the master password. In **Settings** set the SSH private key
+  file and click **Enable / update SSH key unlock** while the vault is
+  unlocked; the master password is encrypted with a key derived from an SSH
+  signature and saved to `~/.config/charavault/ssh_unlock.json` (mode 0600).
+  The unlock screen then has an **Unlock with SSH key** button. From a shell:
+  `charavault --enable-ssh-unlock --ssh-key PATH` sets it up and
+  `charavault --verify-ssh-unlock --ssh-key PATH` tests it. If `login.json`
+  has no saved password, autologin also tries SSH key unlock.
+- **Site domains**: logins are saved with a wildcard site URL like
+  `*.example.com/*` (the base domain, any subdomain, any path). Matching for
+  fill, save prompts, authenticator keys, and sync uses the base domain, so
+  `mail.example.com`, `accounts.example.com`, and `example.com` match each
+  other.
+- **Vaultwarden sync**: on the unlock screen set the server
+  (`https://passwords.sdisk.us`), email, and the Vaultwarden master password
+  (if it differs from the local vault password). If `login.json` has
+  `vw_client_id` and `vw_client_secret` (an API key created under Account ->
+  Security -> Keys), sync logs in with OAuth 2.0 client credentials
+  (`grant_type=client_credentials`, `scope=api`) instead of the password
+  login; the master password is only used locally to decrypt the account
+  key. The app uses the Bitwarden PBKDF2/Argon2id KDF, V1 `2.iv|ct|mac` and
+  V2 COSE/XAES-256-GCM encryption (`7.` strings and sealed `data` ciphers),
+  `/api/sync`, and `/api/ciphers` create/update/delete, with the
+  `Bitwarden-Client-Version` header. A refresh token is kept in the config
+  file for password logins; 2FA codes can be entered on the unlock screen.
+  Only personal login ciphers are synced (organization ciphers are skipped).
+  Local entries are uploaded on sync; matching local and server logins are
+  merged instead of duplicated. Duplicate logins with the same site domain,
+  username, and password are compressed to one entry: extra local copies are
+  removed on unlock/sync, duplicate uploads are skipped, and extra remote
+  copies are queued for deletion on sync. Entries for different sites that
+  share a username and password are kept separate.
+- **Import KeepassXC**: from a shell,
+  `charavault --import ~/Config/keepassxc/Passwords.kdbx --vault-password PW --keepass-password KEY`,
+  or set `CHARAVAULT_VAULT_PASSWORD` / `CHARAVAULT_KEEPASS_PASSWORD`. `.kdbx`
+  is exported with `keepassxc-cli export -f csv`; a `.csv` export can also be
+  imported directly. The command prints a text check and sample entries.
+- **Chromium/Helium extension**: `install.sh` copies the extension to
+  `~/.config/charawc/built/charavault-extension` and installs the native
+  messaging manifest for Chromium and Helium. Load the folder unpacked at
+  `chrome://extensions` (Developer mode -> Load unpacked). The popup lists
+  entries matching the active tab and fills or copies them. On every HTTP/HTTPS
+  page the content script looks for username and password boxes: focus one to
+  see a small "CV" button near it, click it for a fill panel (entries for the
+  site first, with search), or submit a login form to get a popup that offers
+  to save a new login or update an existing password. Keep `charavault`
+  running and unlocked for fill/save to work. After rebuilding, reload the
+  extension in `chrome://extensions` and restart the running charaVault app.
+- **Fake security key**: the extension's "Fake security key" toggle uses
+  `chrome.webAuthenticationProxy` to answer WebAuthn create/get requests with
+  P-256 passkeys stored in the local vault. Chromium must call the extension
+  through the proxy; `/dev/uhid` is root-only, so no USB HID device is
+  emulated. The popup shows the passkey count.
 
 ## Mapping a touchscreen or pen display to a monitor
 

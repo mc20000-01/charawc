@@ -6,6 +6,7 @@ cd "$ROOT"
 export PKG_CONFIG_PATH="$ROOT/prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 ./build.sh
 make -C src/charawc test
+make -C src/charavault test
 meson test -C src/neuwld/build --print-errorlogs
 meson test -C src/neuswc/build --print-errorlogs
 

@@ -11,6 +11,8 @@
 # Executables and build stamps
 /src/charabar/charabar
 /src/charawc/charawc
+/src/charavault/charavault
+/src/charavault/crypto_test
 /src/charawc/charactl
 /src/charawc/.png-*
 /src/charawc/.build-config*

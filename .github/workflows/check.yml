@@ -15,7 +15,8 @@ jobs:
             libdrm-dev libinput-dev libudev-dev libgbm-dev libegl1-mesa-dev \
             libgles2-mesa-dev libxcursor-dev libfontconfig-dev libfreetype-dev \
             libcairo2-dev libpango1.0-dev librsvg2-dev liblua5.4-dev \
-            zlib1g-dev libpam0g-dev libsystemd-dev libx11-dev clang
+            zlib1g-dev libpam0g-dev libsystemd-dev libx11-dev clang \
+            libgtk-3-dev libcurl4-openssl-dev libjson-c-dev libssl-dev libargon2-dev
           python3 -m venv .ci-tools
           .ci-tools/bin/pip install 'meson>=1.8.0'
       - name: Install the Blood compiler
